@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.0.0] - Build 35 - 2026-12-01
-- **Commit:** `PENDING_COMMIT`
-- **GitHub Actions Run:** `PENDING_RUN`
+- **Commit:** `df6d81c`
+- **GitHub Actions Run:** `#46578089174` (success)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi tự động quay lại tài khoản Gmail cũ khi thoát và mở lại ứng dụng sau khi người dùng đã chuyển sang tài khoản Gmail khác trong Antigravity; Lưu bền vững cả chỉ mục phiên đa tài khoản (`/u/<index>/`) lẫn email tài khoản Google (`WIZ_global_data.oPEP7c`), bảo toàn tài khoản đang chọn qua khởi động lại app, nút Home, tải lại trang và Auto-Sync nền.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/AppDelegate.swift`:
@@ -29,7 +29,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `ios/App/App.xcodeproj/project.pbxproj`: Đồng bộ `CURRENT_PROJECT_VERSION = 35`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert PENDING_COMMIT --no-edit
+  git revert df6d81c --no-edit
   ```
 
 ---
