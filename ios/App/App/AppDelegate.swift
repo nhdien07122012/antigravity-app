@@ -12,6 +12,8 @@ struct RemoteWorkspace: Codable {
     var url: String
     var sessionId: String?
     var accountEmail: String?
+    var sessionIndex: String? = nil
+    var isAccountExplicitlySelected: Bool? = nil
     var colorHex: String
 }
 
@@ -26,7 +28,9 @@ class WorkspaceStore {
         name: "antigravity-app",
         url: "https://antigravity.google.com",
         sessionId: nil,
-        accountEmail: "dien07122012@gmail.com",
+        accountEmail: nil,
+        sessionIndex: nil,
+        isAccountExplicitlySelected: false,
         colorHex: "#2563EB"
     )
 
@@ -64,16 +68,123 @@ class WorkspaceStore {
         UserDefaults.standard.set(id, forKey: keyActiveId)
     }
 
-    func parseGoogleRemoteUrl(_ rawUrl: String) -> (url: String, sessionId: String?, email: String?, suggestedName: String) {
+    func extractSessionIndex(from url: URL) -> String? {
+        let path = url.path
+        if let match = path.range(of: "^/u/([0-9]+)(?:/|$)", options: .regularExpression) {
+            let digits = String(path[match])
+                .replacingOccurrences(of: "/u/", with: "")
+                .replacingOccurrences(of: "/", with: "")
+            if !digits.isEmpty { return digits }
+        }
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let items = components.queryItems {
+            for item in items {
+                if item.name.lowercased() == "authuser",
+                   let val = item.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty,
+                   val.range(of: "^[0-9]+$", options: .regularExpression) != nil {
+                    return val
+                }
+                if item.name == "continue",
+                   let contStr = item.value,
+                   let contUrl = URL(string: contStr),
+                   let nested = extractSessionIndex(from: contUrl) {
+                    return nested
+                }
+            }
+        }
+        return nil
+    }
+
+    func extractEmailHint(from url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else { return nil }
+        for item in items {
+            let nameLower = item.name.lowercased()
+            if nameLower == "email" || nameLower == "login_hint" || nameLower == "authuser" {
+                if let val = item.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   val.contains("@"), val.contains(".") {
+                    return val
+                }
+            }
+        }
+        return nil
+    }
+
+    func applySessionIndex(_ sessionIndex: String?, accountEmail: String?, clearEmail: Bool = false, to rawUrl: String) -> String {
+        let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: clean) else { return clean }
+        let host = (components.host ?? "").lowercased()
+
+        if host.contains("accounts.google.") {
+            var items = components.queryItems ?? []
+            if clearEmail {
+                items.removeAll { $0.name.lowercased() == "email" }
+            } else if let email = accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                items.removeAll { $0.name.lowercased() == "email" }
+                items.append(URLQueryItem(name: "Email", value: email))
+            }
+            for i in 0..<items.count {
+                if items[i].name == "continue", let contVal = items[i].value {
+                    items[i].value = applySessionIndex(sessionIndex, accountEmail: accountEmail, clearEmail: clearEmail, to: contVal)
+                }
+            }
+            components.queryItems = items.isEmpty ? nil : items
+            return components.string ?? clean
+        }
+
+        if host.contains("antigravity.google.") {
+            var path = components.path
+            if let sIdx = sessionIndex?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                if let uRange = path.range(of: "^/u/[0-9]+(?=/|$)", options: .regularExpression) {
+                    path.removeSubrange(uRange)
+                }
+                if path.isEmpty { path = "/" }
+                if !path.hasPrefix("/") { path = "/" + path }
+
+                if !sIdx.isEmpty && sIdx != "0" && sIdx.range(of: "^[0-9]+$", options: .regularExpression) != nil {
+                    path = "/u/\(sIdx)\(path)"
+                }
+                components.path = path
+            }
+
+            if var items = components.queryItems {
+                items.removeAll { $0.name.lowercased() == "authuser" }
+                components.queryItems = items.isEmpty ? nil : items
+            }
+            return components.string ?? clean
+        }
+
+        return clean
+    }
+
+    func cleanContinueTargetUrl(from rawUrl: String) -> String {
+        let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let components = URLComponents(string: clean),
+           (components.host ?? "").lowercased().contains("accounts.google."),
+           let contVal = components.queryItems?.first(where: { $0.name == "continue" })?.value,
+           !contVal.isEmpty {
+            return applySessionIndex("0", accountEmail: nil, clearEmail: true, to: contVal)
+        }
+        return applySessionIndex("0", accountEmail: nil, clearEmail: true, to: clean)
+    }
+
+    func parseGoogleRemoteUrl(_ rawUrl: String) -> (url: String, sessionId: String?, email: String?, sessionIndex: String?, suggestedName: String) {
         let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         var sessionId: String? = nil
         var email: String? = nil
+        var sessionIndex: String? = nil
         var suggestedName = "Dự án mới"
+
+        if let parsedUrl = URL(string: clean) {
+            sessionIndex = extractSessionIndex(from: parsedUrl)
+            email = extractEmailHint(from: parsedUrl)
+        }
 
         if let components = URLComponents(string: clean) {
             if let items = components.queryItems {
                 for item in items {
-                    if item.name == "Email" {
+                    if item.name == "Email" && email == nil {
                         email = item.value
                     } else if item.name == "continue" {
                         if let cont = item.value, let match = cont.range(of: "/r/([a-zA-Z0-9\\-_]+)", options: .regularExpression) {
@@ -97,7 +208,7 @@ class WorkspaceStore {
             suggestedName = "Dự án (\(prefix))"
         }
 
-        return (clean, sessionId, email, suggestedName)
+        return (clean, sessionId, email, sessionIndex, suggestedName)
     }
 }
 
@@ -121,6 +232,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         win.makeKeyAndVisible()
         self.window = win
         return true
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        UserDefaults.standard.synchronize()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -212,6 +327,12 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     // Notification Anti-False-Positive Guard & Cooldown
     private var suppressNotificationUntil = Date().addingTimeInterval(6.5)
     private var lastNotificationFiredAt = Date.distantPast
+
+    // Multi-Account Google Session State Tracking
+    private var isProgrammaticAccountNavigation: Set<String> = []
+    private var pendingAccountSwitchTimestamps: [String: Date] = [:]
+    private var hasCompletedInitialAccountCheck: Set<String> = []
+    private var hasAttemptedAccountMismatchRecovery: Set<String> = []
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
@@ -1231,11 +1352,103 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
             }
 
             setInterval(check, 600);
+
+            // Google Multi-Account Observer (tracks WIZ_global_data.oPEP7c, /u/<idx>/, & OneGoogle bar clicks)
+            let prevReportedAccountKey = '';
+            function reportAccountState(force) {
+                try {
+                    if (window.location.hostname.indexOf('antigravity.google') === -1) return;
+                    const st = readActiveAccountState();
+                    const key = st.email + '|' + st.sessionIndex;
+                    if (!force && !st.email && !st.sessionIndex) return;
+                    if (force || key !== prevReportedAccountKey) {
+                        prevReportedAccountKey = key;
+                        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
+                            window.webkit.messageHandlers.antigravityNative.postMessage({
+                                action: 'accountStateDetected',
+                                email: st.email,
+                                sessionIndex: st.sessionIndex,
+                                currentUrl: window.location.href
+                            });
+                        }
+                    }
+                } catch(e) {}
+            }
+
+            window.__agReportAccountState = function() {
+                reportAccountState(true);
+            };
+
+            document.addEventListener('click', function(e) {
+                try {
+                    const anchor = e.target && e.target.closest ? e.target.closest('a, button, [role="link"], [role="button"], [data-email]') : null;
+                    if (!anchor) return;
+                    const inAccountBar = anchor.closest && anchor.closest('.boqOnegoogleliteOgbOneGoogleBar, #gb, [role="menu"], [role="dialog"]');
+                    const href = anchor.getAttribute('href') || '';
+                    const isSwitchHref = /\\/u\\/\\d+|authuser=|AccountChooser|AddSession|ServiceLogin|Logout/i.test(href);
+                    if (!inAccountBar && !isSwitchHref) return;
+
+                    let intentEmail = anchor.getAttribute('data-email') || '';
+                    if (!intentEmail) {
+                        const em = (anchor.innerText || anchor.getAttribute('aria-label') || href).match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);
+                        if (em) intentEmail = em[0];
+                    }
+                    let intentIdx = '';
+                    const um = href.match(/\\/u\\/(\\d+)/) || href.match(/[?&]authuser=(\\d+)/);
+                    if (um) intentIdx = um[1];
+
+                    if (isSwitchHref || intentEmail || /\\b(add another account|switch account|sign out|đổi tài khoản|thêm tài khoản)\\b/i.test(anchor.innerText || '')) {
+                        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
+                            window.webkit.messageHandlers.antigravityNative.postMessage({
+                                action: 'accountSwitchIntent',
+                                email: intentEmail,
+                                sessionIndex: intentIdx,
+                                href: href
+                            });
+                        }
+                    }
+                } catch(e) {}
+            }, true);
+
+            reportAccountState(true);
+            setInterval(function() { reportAccountState(false); }, 1000);
         })();
         """
 
         let watcherUserScript = WKUserScript(source: watcherScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         config.userContentController.addUserScript(watcherUserScript)
+
+        // Subframe helper specifically for OneGoogle / AccountChooser popups (e.g. ogs.google.com iframe)
+        let popupScriptSource = """
+        (function() {
+            if (window.__agOgsPopupWatcherActive) return;
+            window.__agOgsPopupWatcherActive = true;
+            const host = (window.location.hostname || '').toLowerCase();
+            if (host.indexOf('ogs.google.') === -1 && host.indexOf('accounts.google.') === -1) return;
+
+            document.addEventListener('click', function(e) {
+                try {
+                    const target = e.target && e.target.closest ? e.target.closest('a, button, [role="link"], [role="button"], [data-email], [data-identifier], li') : null;
+                    if (!target) return;
+                    const href = target.getAttribute('href') || '';
+                    const rawText = (target.getAttribute('data-email') || target.getAttribute('data-identifier') || target.getAttribute('aria-label') || target.innerText || '').trim();
+                    const em = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);
+                    const um = href.match(/\\/u\\/(\\d+)/) || href.match(/[?&]authuser=(\\d+)/);
+                    const isSwitchAction = !!em || !!um || /AccountChooser|AddSession|ServiceLogin|Logout|SignOut/i.test(href) || /\\b(add another account|use another account|sign out)\\b/i.test(rawText);
+                    if (isSwitchAction && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
+                        window.webkit.messageHandlers.antigravityNative.postMessage({
+                            action: 'accountSwitchIntent',
+                            email: em ? em[0] : '',
+                            sessionIndex: um ? um[1] : '',
+                            href: href
+                        });
+                    }
+                } catch(e) {}
+            }, true);
+        })();
+        """
+        let popupUserScript = WKUserScript(source: popupScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        config.userContentController.addUserScript(popupUserScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -1256,8 +1469,10 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
             webView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
         ])
 
-        let cleanUrl = ws.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let targetUrl = URL(string: cleanUrl) ?? URL(string: cleanUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
+        hasCompletedInitialAccountCheck.remove(ws.id)
+        hasAttemptedAccountMismatchRecovery.remove(ws.id)
+        if let targetUrl = buildEffectiveUrl(for: ws) {
+            isProgrammaticAccountNavigation.insert(ws.id)
             let request = URLRequest(url: targetUrl)
             webView.load(request)
         }
@@ -1514,8 +1729,157 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     }
 
     // MARK: - App Background Keep-Alive & Auto-Sync
+    private func buildEffectiveUrl(for ws: RemoteWorkspace) -> URL? {
+        let emailHint = (ws.isAccountExplicitlySelected == true) ? ws.accountEmail : nil
+        let targetStr = WorkspaceStore.shared.applySessionIndex(
+            ws.sessionIndex,
+            accountEmail: emailHint,
+            to: ws.url
+        )
+        return URL(string: targetStr)
+            ?? URL(string: targetStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+    }
+
+    private func reloadWebViewPreservingAccount(_ webView: WKWebView, for ws: RemoteWorkspace) {
+        if let currentUrl = webView.url,
+           let host = currentUrl.host?.lowercased(),
+           host.contains("antigravity.google.") {
+            let currentIdx = WorkspaceStore.shared.extractSessionIndex(from: currentUrl) ?? "0"
+            let desiredIdx = ws.sessionIndex ?? WorkspaceStore.shared.extractSessionIndex(from: URL(string: ws.url) ?? currentUrl) ?? "0"
+            if desiredIdx != currentIdx {
+                let patched = WorkspaceStore.shared.applySessionIndex(desiredIdx, accountEmail: ws.accountEmail, to: currentUrl.absoluteString)
+                if let patchedUrl = URL(string: patched) {
+                    isProgrammaticAccountNavigation.insert(ws.id)
+                    webView.load(URLRequest(url: patchedUrl))
+                    return
+                }
+            }
+        }
+        webView.reload()
+    }
+
+    private func flushWebViewPersistence() {
+        WorkspaceStore.shared.saveWorkspaces(workspaces)
+        UserDefaults.standard.synchronize()
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { _ in
+            // Forces WebKit Networking daemon to flush pending cookie writes to disk
+        }
+    }
+
+    private func hasPendingUserAccountSwitch(for wsId: String) -> Bool {
+        guard let ts = pendingAccountSwitchTimestamps[wsId] else { return false }
+        return Date().timeIntervalSince(ts) < 180.0
+    }
+
+    private func handleAccountSwitchIntent(email: String, sessionIndex: String, href: String, for webView: WKWebView?) {
+        guard let wv = webView,
+              let ws = workspaces.first(where: { webViews[$0.id] == wv }) else { return }
+        pendingAccountSwitchTimestamps[ws.id] = Date()
+        isProgrammaticAccountNavigation.remove(ws.id)
+        hasAttemptedAccountMismatchRecovery.remove(ws.id)
+        print("[Account] User switch intent captured (email=\(email), sessionIndex=\(sessionIndex))")
+    }
+
+    private func handleAccountStateDetected(email: String, sessionIndex: String?, currentUrl: String, for webView: WKWebView?) {
+        guard let wv = webView,
+              let idx = workspaces.firstIndex(where: { webViews[$0.id] == wv }) else { return }
+        let ws = workspaces[idx]
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlObj = URL(string: currentUrl)
+        let host = (urlObj?.host ?? "").lowercased()
+        guard host.contains("antigravity.google.") else { return }
+
+        let resolvedIdx: String? = {
+            if let u = urlObj, let fromUrl = WorkspaceStore.shared.extractSessionIndex(from: u) {
+                return fromUrl
+            }
+            if let s = sessionIndex?.trimmingCharacters(in: .whitespacesAndNewlines),
+               s.range(of: "^[0-9]+$", options: .regularExpression) != nil {
+                return s
+            }
+            return nil
+        }()
+
+        let userPendingSwitch = hasPendingUserAccountSwitch(for: ws.id)
+        let initialDone = hasCompletedInitialAccountCheck.contains(ws.id)
+        let wasProgrammatic = isProgrammaticAccountNavigation.contains(ws.id)
+
+        // Phase 1: Initial load verification (ensures saved account wasn't dropped on launch)
+        if !initialDone && !userPendingSwitch {
+            if ws.isAccountExplicitlySelected == true,
+               let expectedEmail = ws.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !expectedEmail.isEmpty,
+               !cleanEmail.isEmpty,
+               cleanEmail.lowercased() != expectedEmail.lowercased() {
+                if !hasAttemptedAccountMismatchRecovery.contains(ws.id) {
+                    hasAttemptedAccountMismatchRecovery.insert(ws.id)
+                    isProgrammaticAccountNavigation.insert(ws.id)
+                    print("[Account] Cold-start mismatch: loaded \(cleanEmail), expected \(expectedEmail). Recovering via AccountChooser...")
+                    let baseContinue = WorkspaceStore.shared.cleanContinueTargetUrl(from: ws.url)
+                    var chooser = URLComponents(string: "https://accounts.google.com/AccountChooser")
+                    chooser?.queryItems = [
+                        URLQueryItem(name: "continue", value: baseContinue),
+                        URLQueryItem(name: "Email", value: expectedEmail)
+                    ]
+                    if let recoveryUrl = chooser?.url {
+                        wv.load(URLRequest(url: recoveryUrl))
+                        return
+                    }
+                }
+            }
+
+            isProgrammaticAccountNavigation.remove(ws.id)
+            if !cleanEmail.isEmpty {
+                hasCompletedInitialAccountCheck.insert(ws.id)
+                if ws.isAccountExplicitlySelected == true,
+                   let expectedEmail = ws.accountEmail?.lowercased(),
+                   cleanEmail.lowercased() == expectedEmail,
+                   let newIdx = resolvedIdx, newIdx != ws.sessionIndex {
+                    workspaces[idx].sessionIndex = newIdx
+                    workspaces[idx].url = WorkspaceStore.shared.applySessionIndex(newIdx, accountEmail: ws.accountEmail, to: workspaces[idx].url)
+                    flushWebViewPersistence()
+                } else if ws.isAccountExplicitlySelected != true {
+                    workspaces[idx].accountEmail = cleanEmail
+                    if let newIdx = resolvedIdx { workspaces[idx].sessionIndex = newIdx }
+                    WorkspaceStore.shared.saveWorkspaces(workspaces)
+                }
+            }
+            return
+        }
+
+        // Phase 2: Active session switch or return from user AccountChooser / AddSession flow
+        isProgrammaticAccountNavigation.remove(ws.id)
+        hasCompletedInitialAccountCheck.insert(ws.id)
+
+        guard !cleanEmail.isEmpty else { return }
+
+        let emailChanged = (ws.accountEmail?.lowercased() != cleanEmail.lowercased())
+        let indexChanged = (resolvedIdx != nil && resolvedIdx != ws.sessionIndex)
+
+        if userPendingSwitch || emailChanged || (!wasProgrammatic && indexChanged) {
+            pendingAccountSwitchTimestamps.removeValue(forKey: ws.id)
+            let targetIdx = resolvedIdx ?? ws.sessionIndex ?? "0"
+            workspaces[idx].accountEmail = cleanEmail
+            workspaces[idx].sessionIndex = targetIdx
+            workspaces[idx].isAccountExplicitlySelected = true
+            workspaces[idx].url = WorkspaceStore.shared.applySessionIndex(
+                targetIdx,
+                accountEmail: cleanEmail,
+                to: workspaces[idx].url
+            )
+            print("[Account] Persisted switched Gmail: \(cleanEmail) (sessionIndex=\(targetIdx))")
+            flushWebViewPersistence()
+        }
+    }
+
     @objc private func handleAppDidEnterBackground() {
         lastBackgroundDate = Date()
+
+        // Snapshot active account state & flush WebKit cookies before iOS suspends
+        if let activeWv = webViews[activeWorkspaceId] {
+            activeWv.evaluateJavaScript("window.__agReportAccountState && window.__agReportAccountState();", completionHandler: nil)
+        }
+        flushWebViewPersistence()
 
         // Request background execution time so WebKit and WebSocket can keep running in background while user is in multitasking
         if bgTask != .invalid {
@@ -1575,9 +1939,10 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     }
 
     private func wakeUpAndAutoSyncWebViews(timeAway: TimeInterval) {
-        guard let activeWv = webViews[activeWorkspaceId] else { return }
+        guard let activeWv = webViews[activeWorkspaceId],
+              let activeWs = workspaces.first(where: { $0.id == activeWorkspaceId }) else { return }
         print("[Auto-Sync] Returning from background (\(Int(timeAway))s). Auto-syncing active tab...")
-        activeWv.reload()
+        reloadWebViewPreservingAccount(activeWv, for: activeWs)
         dispatchWakeupEventsToActiveWebView()
     }
     @objc private func handleTabTapped(_ sender: UIButton) {
@@ -1600,7 +1965,9 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
         }))
 
         sheet.addAction(UIAlertAction(title: "Tải lại trang", style: .default, handler: { _ in
-            self.webViews[ws.id]?.reload()
+            if let wv = self.webViews[ws.id] {
+                self.reloadWebViewPreservingAccount(wv, for: ws)
+            }
         }))
 
         if workspaces.count > 1 {
@@ -1678,13 +2045,15 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
 
         suppressNotifications(for: 5.5, resetWebViewWatcher: true)
 
-        let cleanUrl = ws.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let targetUrl = URL(string: cleanUrl) ?? URL(string: cleanUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
+        if let targetUrl = buildEffectiveUrl(for: ws) {
+            isProgrammaticAccountNavigation.insert(ws.id)
             let targetStr = targetUrl.absoluteString
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
             let js = """
             (function() {
                 try {
-                    if (window.location.href === '\(targetStr)' || window.location.pathname === '/' || window.location.pathname === '') {
+                    if (window.location.href === '\(targetStr)') {
                         window.location.reload();
                     } else {
                         window.location.href = '\(targetStr)';
@@ -1704,9 +2073,10 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     }
 
     @objc private func handleReloadActiveTab() {
-        if let active = webViews[activeWorkspaceId] {
+        if let active = webViews[activeWorkspaceId],
+           let ws = workspaces.first(where: { $0.id == activeWorkspaceId }) {
             suppressNotifications(for: 6.0, resetWebViewWatcher: true)
-            active.reload()
+            reloadWebViewPreservingAccount(active, for: ws)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
     }
@@ -1757,8 +2127,7 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
            let wv = webViews[activeWorkspaceId] {
             let curUrl = wv.url?.absoluteString.lowercased() ?? ""
             if curUrl.contains(".ipa") || curUrl.contains("/releases/download/") {
-                let clean = activeWs.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let targetUrl = URL(string: clean) ?? URL(string: clean.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
+                if let targetUrl = buildEffectiveUrl(for: activeWs) {
                     wv.load(URLRequest(url: targetUrl))
                 }
             }
@@ -1794,12 +2163,19 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
                     let parsed = WorkspaceStore.shared.parseGoogleRemoteUrl(newUrl)
                     self.workspaces[idx].url = parsed.url
                     if let sid = parsed.sessionId { self.workspaces[idx].sessionId = sid }
-                    if let email = parsed.email { self.workspaces[idx].accountEmail = email }
+                    if let email = parsed.email {
+                        self.workspaces[idx].accountEmail = email
+                        self.workspaces[idx].isAccountExplicitlySelected = true
+                    }
+                    if let sIdx = parsed.sessionIndex {
+                        self.workspaces[idx].sessionIndex = sIdx
+                        self.workspaces[idx].isAccountExplicitlySelected = true
+                    }
                     WorkspaceStore.shared.saveWorkspaces(self.workspaces)
 
                     if let wv = self.webViews[ws.id] {
-                        let clean = parsed.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let targetUrl = URL(string: clean) ?? URL(string: clean.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
+                        if let targetUrl = self.buildEffectiveUrl(for: self.workspaces[idx]) {
+                            self.isProgrammaticAccountNavigation.insert(ws.id)
                             wv.load(URLRequest(url: targetUrl))
                         }
                     }
@@ -1812,11 +2188,18 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     }
 
     private func navigateToGoogleLogin() {
-        if let active = webViews[activeWorkspaceId] {
-            if let loginUrl = URL(string: "https://accounts.google.com") {
-                active.load(URLRequest(url: loginUrl))
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
+        guard let active = webViews[activeWorkspaceId],
+              let idx = workspaces.firstIndex(where: { $0.id == activeWorkspaceId }) else { return }
+        let ws = workspaces[idx]
+        let baseStr = WorkspaceStore.shared.cleanContinueTargetUrl(from: ws.url)
+        var chooser = URLComponents(string: "https://accounts.google.com/AccountChooser")
+        chooser?.queryItems = [URLQueryItem(name: "continue", value: baseStr)]
+        if let loginUrl = chooser?.url {
+            pendingAccountSwitchTimestamps[ws.id] = Date()
+            isProgrammaticAccountNavigation.remove(ws.id)
+            hasAttemptedAccountMismatchRecovery.remove(ws.id)
+            active.load(URLRequest(url: loginUrl))
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
     }
 
@@ -1825,6 +2208,15 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
         let dataTypes = WKWebsiteDataStore.allWebsiteDataTypes()
         dataStore.removeData(ofTypes: dataTypes, modifiedSince: Date(timeIntervalSince1970: 0)) {
             DispatchQueue.main.async {
+                for i in 0..<self.workspaces.count {
+                    self.workspaces[i].accountEmail = nil
+                    self.workspaces[i].sessionIndex = nil
+                    self.workspaces[i].isAccountExplicitlySelected = false
+                    self.workspaces[i].url = WorkspaceStore.shared.applySessionIndex("0", accountEmail: nil, clearEmail: true, to: self.workspaces[i].url)
+                }
+                WorkspaceStore.shared.saveWorkspaces(self.workspaces)
+                self.pendingAccountSwitchTimestamps.removeAll()
+                self.hasAttemptedAccountMismatchRecovery.removeAll()
                 self.handleReloadActiveTab()
                 let alert = UIAlertController(title: "Đã Xóa Dữ Liệu Cache", message: "Bộ nhớ đệm và các phiên lưu cũ đã được làm mới thành công.", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Đóng", style: .default))
@@ -1906,6 +2298,22 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
                 } else if action == "setDockDisplayMode", let modeStr = body["mode"] as? String, let mode = DockDisplayMode(rawValue: modeStr) {
                     DispatchQueue.main.async {
                         self.setDockDisplayMode(mode)
+                    }
+                } else if action == "accountSwitchIntent" {
+                    let email = body["email"] as? String ?? ""
+                    let sessionIdx = body["sessionIndex"] as? String ?? ""
+                    let href = body["href"] as? String ?? ""
+                    let sourceWv = message.webView
+                    DispatchQueue.main.async {
+                        self.handleAccountSwitchIntent(email: email, sessionIndex: sessionIdx, href: href, for: sourceWv)
+                    }
+                } else if action == "accountStateDetected" {
+                    let email = body["email"] as? String ?? ""
+                    let sessionIdx = body["sessionIndex"] as? String
+                    let currentUrl = body["currentUrl"] as? String ?? ""
+                    let sourceWv = message.webView
+                    DispatchQueue.main.async {
+                        self.handleAccountStateDetected(email: email, sessionIndex: sessionIdx, currentUrl: currentUrl, for: sourceWv)
                     }
                 }
             } else if let action = message.body as? String {
@@ -2021,8 +2429,64 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
                 }
                 return
             }
+
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                trackAccountNavigation(url: url, navigationType: navigationAction.navigationType, for: webView)
+            }
         }
         decisionHandler(.allow)
+    }
+
+    private func trackAccountNavigation(url: URL, navigationType: WKNavigationType, for webView: WKWebView) {
+        guard let idx = workspaces.firstIndex(where: { webViews[$0.id] == webView }) else { return }
+        let ws = workspaces[idx]
+        let host = (url.host ?? "").lowercased()
+        let pathLower = url.path.lowercased()
+
+        if host.contains("accounts.google.") && (pathLower.contains("/logout") || pathLower.contains("/signout")) {
+            workspaces[idx].accountEmail = nil
+            workspaces[idx].sessionIndex = nil
+            workspaces[idx].isAccountExplicitlySelected = false
+            workspaces[idx].url = WorkspaceStore.shared.applySessionIndex("0", accountEmail: nil, clearEmail: true, to: ws.url)
+            pendingAccountSwitchTimestamps.removeValue(forKey: ws.id)
+            isProgrammaticAccountNavigation.remove(ws.id)
+            hasCompletedInitialAccountCheck.insert(ws.id)
+            flushWebViewPersistence()
+            print("[Account] Signed out; cleared saved account binding.")
+            return
+        }
+
+        if navigationType == .linkActivated {
+            isProgrammaticAccountNavigation.remove(ws.id)
+        }
+
+        let isProgrammatic = isProgrammaticAccountNavigation.contains(ws.id)
+        if host.contains("accounts.google.") {
+            if !isProgrammatic {
+                pendingAccountSwitchTimestamps[ws.id] = Date()
+                hasAttemptedAccountMismatchRecovery.remove(ws.id)
+            }
+            return
+        }
+
+        if host.contains("antigravity.google.") {
+            if let navIdx = WorkspaceStore.shared.extractSessionIndex(from: url) {
+                let initialDone = hasCompletedInitialAccountCheck.contains(ws.id)
+                let pending = hasPendingUserAccountSwitch(for: ws.id)
+                if !isProgrammatic && (initialDone || pending || navigationType == .linkActivated || navIdx != ws.sessionIndex) {
+                    pendingAccountSwitchTimestamps[ws.id] = Date()
+                    workspaces[idx].sessionIndex = navIdx
+                    workspaces[idx].isAccountExplicitlySelected = true
+                    workspaces[idx].url = WorkspaceStore.shared.applySessionIndex(
+                        navIdx,
+                        accountEmail: workspaces[idx].accountEmail,
+                        to: workspaces[idx].url
+                    )
+                    WorkspaceStore.shared.saveWorkspaces(workspaces)
+                    print("[Account] Captured session index /\(navIdx)/ from navigation.")
+                }
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -2115,6 +2579,7 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
         // Prevent false notifications caused by initial page-load spinners
         suppressNotifications(for: 4.5, resetWebViewWatcher: false)
         webView.evaluateJavaScript("window.__agResetWatcher && window.__agResetWatcher('didFinish');", completionHandler: nil)
+        webView.evaluateJavaScript("window.__agReportAccountState && window.__agReportAccountState();", completionHandler: nil)
 
         // Detect if webView accidentally displayed raw zip/IPA binary content (starting with "PK")
         webView.evaluateJavaScript("document.body ? document.body.innerText.substring(0, 10) : ''") { [weak self, weak webView] result, _ in
@@ -2126,7 +2591,7 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
                 if wv.canGoBack {
                     wv.goBack()
                 } else if let ws = self.workspaces.first(where: { self.webViews[$0.id] == wv }),
-                          let safeUrl = URL(string: ws.url) {
+                          let safeUrl = self.buildEffectiveUrl(for: ws) {
                     wv.load(URLRequest(url: safeUrl))
                 }
             }
@@ -2170,15 +2635,21 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
             // Update URL & reload existing workspace
             workspaces[existingIdx].url = parsed.url
             if let sid = parsed.sessionId { workspaces[existingIdx].sessionId = sid }
-            if let email = parsed.email { workspaces[existingIdx].accountEmail = email }
+            if let email = parsed.email {
+                workspaces[existingIdx].accountEmail = email
+                workspaces[existingIdx].isAccountExplicitlySelected = true
+            }
+            if let sIdx = parsed.sessionIndex {
+                workspaces[existingIdx].sessionIndex = sIdx
+                workspaces[existingIdx].isAccountExplicitlySelected = true
+            }
             WorkspaceStore.shared.saveWorkspaces(workspaces)
 
             let existingId = workspaces[existingIdx].id
-            if let wv = webViews[existingId] {
-                let clean = parsed.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let targetUrl = URL(string: clean) ?? URL(string: clean.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
-                    wv.load(URLRequest(url: targetUrl))
-                }
+            if let wv = webViews[existingId],
+               let targetUrl = buildEffectiveUrl(for: workspaces[existingIdx]) {
+                isProgrammaticAccountNavigation.insert(existingId)
+                wv.load(URLRequest(url: targetUrl))
             }
             switchWorkspace(to: existingId)
             return
@@ -2192,6 +2663,8 @@ class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, 
             url: parsed.url,
             sessionId: parsed.sessionId,
             accountEmail: parsed.email,
+            sessionIndex: parsed.sessionIndex,
+            isAccountExplicitlySelected: (parsed.email != nil || parsed.sessionIndex != nil),
             colorHex: "#2563EB"
         )
 
@@ -3350,7 +3823,7 @@ class ModernSettingsMenuViewController: UIViewController {
         titleStack.addArrangedSubview(titleLabel)
 
         let subtitleLabel = UILabel()
-        subtitleLabel.text = "Antigravity Remote • v1.0.0 (Build 34)"
+        subtitleLabel.text = "Antigravity Remote • v1.0.0 (Build 35)"
         subtitleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         subtitleLabel.textColor = .secondaryLabel
         titleStack.addArrangedSubview(subtitleLabel)
@@ -4008,10 +4481,15 @@ class ModernSettingsMenuViewController: UIViewController {
         cardStack.addArrangedSubview(urlRow)
         cardStack.addArrangedSubview(createDivider())
 
-        // Row: Google Login
+        // Row: Google Login & Switch Account
+        let savedEmail = activeWorkspace?.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let loginSubtitle = savedEmail.isEmpty
+            ? "Chọn hoặc đăng nhập tài khoản Gmail mới"
+            : "Đang lưu: \(savedEmail)"
         let loginRow = createRowButton(
             iconName: "person.crop.circle.badge.checkmark",
-            title: "Đăng Nhập Tài Khoản Google",
+            title: "Chuyển Tài Khoản Google",
+            subtitle: loginSubtitle,
             badgeBgColor: UIColor.systemIndigo.withAlphaComponent(0.12),
             badgeTintColor: .systemIndigo,
             action: #selector(handleGoogleLoginTapped)
@@ -4161,7 +4639,7 @@ class ModernSettingsMenuViewController: UIViewController {
         return badge
     }
 
-    private func createRowButton(iconName: String, title: String, badgeBgColor: UIColor, badgeTintColor: UIColor, isDestructive: Bool = false, action: Selector) -> UIButton {
+    private func createRowButton(iconName: String, title: String, subtitle: String? = nil, badgeBgColor: UIColor, badgeTintColor: UIColor, isDestructive: Bool = false, action: Selector) -> UIButton {
         let btn = UIButton(type: .system)
         btn.addTarget(self, action: action, for: .touchUpInside)
 
@@ -4180,7 +4658,24 @@ class ModernSettingsMenuViewController: UIViewController {
         lbl.text = title
         lbl.font = .systemFont(ofSize: 14, weight: isDestructive ? .bold : .semibold)
         lbl.textColor = isDestructive ? .systemRed : .label
-        rowStack.addArrangedSubview(lbl)
+
+        if let subText = subtitle, !subText.isEmpty {
+            let textStack = UIStackView()
+            textStack.axis = .vertical
+            textStack.spacing = 2
+            textStack.addArrangedSubview(lbl)
+
+            let subLbl = UILabel()
+            subLbl.text = subText
+            subLbl.font = .systemFont(ofSize: 11, weight: .regular)
+            subLbl.textColor = .secondaryLabel
+            subLbl.lineBreakMode = .byTruncatingMiddle
+            textStack.addArrangedSubview(subLbl)
+
+            rowStack.addArrangedSubview(textStack)
+        } else {
+            rowStack.addArrangedSubview(lbl)
+        }
 
         let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
         chevron.tintColor = .systemGray4
@@ -4192,8 +4687,9 @@ class ModernSettingsMenuViewController: UIViewController {
         ])
         rowStack.addArrangedSubview(chevron)
 
+        let rowHeight: CGFloat = (subtitle != nil && !(subtitle ?? "").isEmpty) ? 56 : 48
         NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 48),
+            btn.heightAnchor.constraint(equalToConstant: rowHeight),
             rowStack.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 14),
             rowStack.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -14),
             rowStack.centerYAnchor.constraint(equalTo: btn.centerYAnchor)

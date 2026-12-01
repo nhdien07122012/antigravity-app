@@ -12,14 +12,16 @@ const DEFAULT_WORKSPACE: RemoteWorkspace = {
   name: 'antigravity-app',
   url: 'https://antigravity.google.com',
   sessionId: undefined,
-  accountEmail: 'dien07122012@gmail.com',
+  accountEmail: undefined,
+  sessionIndex: undefined,
+  isAccountExplicitlySelected: false,
   createdAt: new Date().toISOString(),
   lastAccessedAt: new Date().toISOString(),
   iconColor: '#2563eb',
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
-  defaultGoogleEmail: 'dien07122012@gmail.com',
+  defaultGoogleEmail: '',
   autoFullscreen: false,
   hapticFeedback: true,
   keepAliveInMemory: true,
@@ -28,10 +30,11 @@ const DEFAULT_SETTINGS: AppSettings = {
 const COLOR_PALETTE = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#dc2626', '#0891b2', '#db2777'];
 
 export const workspaceStore = {
-  parseGoogleRemoteUrl(rawUrl: string): { url: string; sessionId?: string; email?: string; suggestedName?: string } {
+  parseGoogleRemoteUrl(rawUrl: string): { url: string; sessionId?: string; email?: string; sessionIndex?: string; suggestedName?: string } {
     let clean = rawUrl.trim();
     let sessionId: string | undefined;
     let email: string | undefined;
+    let sessionIndex: string | undefined;
     let suggestedName: string | undefined;
 
     try {
@@ -42,15 +45,23 @@ export const workspaceStore = {
         const cont = parsed.searchParams.get('continue') || '';
         const contMatch = cont.match(/\/r\/([a-zA-Z0-9\-_]+)/);
         if (contMatch) sessionId = contMatch[1];
+        const contIdxMatch = cont.match(/\/u\/(\d+)(?:\/|$)/);
+        if (contIdxMatch) sessionIndex = contIdxMatch[1];
       }
 
-      // Check direct /r/ URL
+      // Check direct /r/ and /u/ URL
       const directMatch = clean.match(/\/r\/([a-zA-Z0-9\-_]+)/);
       if (directMatch) sessionId = directMatch[1];
+      const idxMatch = parsed.pathname.match(/^\/u\/(\d+)(?:\/|$)/);
+      if (idxMatch) sessionIndex = idxMatch[1];
 
-      // Check Email param
+      // Check Email / authuser param
       if (parsed.searchParams.has('Email')) {
         email = parsed.searchParams.get('Email') || undefined;
+      }
+      if (!sessionIndex && parsed.searchParams.has('authuser')) {
+        const au = parsed.searchParams.get('authuser') || '';
+        if (/^\d+$/.test(au)) sessionIndex = au;
       }
 
       if (sessionId) {
@@ -64,6 +75,7 @@ export const workspaceStore = {
       url: clean,
       sessionId,
       email,
+      sessionIndex,
       suggestedName: suggestedName || 'Dự án mới',
     };
   },
@@ -138,6 +150,8 @@ export const workspaceStore = {
       url: parsed.url,
       sessionId: parsed.sessionId,
       accountEmail: parsed.email,
+      sessionIndex: parsed.sessionIndex,
+      isAccountExplicitlySelected: Boolean(parsed.email || parsed.sessionIndex),
       createdAt: new Date().toISOString(),
       lastAccessedAt: new Date().toISOString(),
       iconColor: randomColor,

@@ -4,6 +4,36 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.0.0] - Build 35 - 2026-12-01
+- **Commit:** `PENDING_COMMIT`
+- **GitHub Actions Run:** `PENDING_RUN`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi tự động quay lại tài khoản Gmail cũ khi thoát và mở lại ứng dụng sau khi người dùng đã chuyển sang tài khoản Gmail khác trong Antigravity; Lưu bền vững cả chỉ mục phiên đa tài khoản (`/u/<index>/`) lẫn email tài khoản Google (`WIZ_global_data.oPEP7c`), bảo toàn tài khoản đang chọn qua khởi động lại app, nút Home, tải lại trang và Auto-Sync nền.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/AppDelegate.swift`:
+    - **Mô hình & Lưu trữ đa tài khoản (`RemoteWorkspace` & `WorkspaceStore`):**
+      - Bổ sung `sessionIndex: String?` và `isAccountExplicitlySelected: Bool?` (tương thích ngược `Codable`), bỏ gán cứng mặc định `accountEmail` cũ ở `defaultWorkspace`.
+      - Thêm các hàm chuẩn hóa URL tài khoản Google: `extractSessionIndex(from:)`, `extractEmailHint(from:)`, `applySessionIndex(_:accountEmail:clearEmail:to:)`, `cleanContinueTargetUrl(from:)`, cập nhật `parseGoogleRemoteUrl(_:)`.
+    - **Theo dõi chuyển đổi tài khoản thời gian thực & Chống mất phiên khi thoát app:**
+      - Nâng cấp `watcherScriptSource` theo dõi `window.WIZ_global_data.oPEP7c`, `sessionStorage['agy.oauth.last_session_index']`, đường dẫn `/u/<N>/` và sự kiện click trong thanh tài khoản Google (`.boqOnegoogleliteOgbOneGoogleBar`).
+      - Bổ sung `popupScriptSource` theo dõi trực tiếp cú chạm chọn Gmail bên trong popup/iframe `ogs.google.com` và `accounts.google.com` (`accountSwitchIntent`).
+      - Kết hợp `WKNavigationDelegate` (`trackAccountNavigation`, `didFinish`) tự động ghi nhận ngay lập tức khi người dùng đổi tài khoản, đăng nhập thêm Gmail mới, hoặc đăng xuất (`Logout`/`Signout`).
+      - Ép đồng bộ `UserDefaults.standard.synchronize()` và đánh thức tiến trình `WKWebsiteDataStore.default().httpCookieStore` (`flushWebViewPersistence()`) mỗi khi đổi tài khoản, khi app vào nền (`handleAppDidEnterBackground`) và khi thoát app (`applicationWillTerminate`).
+    - **Bảo toàn tài khoản mới qua Mọi Luồng Tải Lại & Tự Khôi Phục:**
+      - Xây dựng `buildEffectiveUrl(for:)` và `reloadWebViewPreservingAccount(_:for:)` cho khởi động nguội (`ensureWebView`), nút `Home` (`handleGoHome`), nút tải lại (`handleReloadActiveTab`), và Auto-Sync khi quay lại từ đa nhiệm (`wakeUpAndAutoSyncWebViews`).
+      - Bổ sung cơ chế tự khôi phục 1 lần qua `AccountChooser?Email=<savedEmail>` nếu phát hiện tài khoản khi mở lại app không khớp Gmail người dùng đã lưu.
+    - **Nâng cấp mục Cài Đặt (`ModernSettingsMenuViewController` & `navigateToGoogleLogin`):**
+      - Hiển thị rõ Gmail đang lưu ngay dưới mục **"Chuyển Tài Khoản Google"** (giao diện phẳng SF Symbols, 0 emoji) và điều hướng trực tiếp tới `AccountChooser?continue=...` để quay lại Antigravity sau khi chọn tài khoản mới.
+      - Cập nhật header menu lên `v1.0.0 (Build 35)`.
+  - `src/types/index.ts` & `src/services/workspaceStore.ts`: Đồng bộ trường `sessionIndex`, `isAccountExplicitlySelected` và bỏ gán cứng `accountEmail` cũ cho workspace mặc định Web.
+  - `src/version.ts`: Nâng cấp lên `Build 35` (`v1.0.0 (Build 35)`).
+  - `ios/App/App.xcodeproj/project.pbxproj`: Đồng bộ `CURRENT_PROJECT_VERSION = 35`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert PENDING_COMMIT --no-edit
+  ```
+
+---
+
 ## [v1.0.0] - Build 34 - 2026-11-18
 - **Commit:** `b23e70d`
 - **GitHub Actions Run:** `#44229904951` (success)

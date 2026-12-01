@@ -4,6 +4,8 @@ export interface RemoteWorkspace {
   url: string;
   sessionId?: string;
   accountEmail?: string;
+  sessionIndex?: string;
+  isAccountExplicitlySelected?: boolean;
   createdAt: string;
   lastAccessedAt: string;
   iconColor?: string;
