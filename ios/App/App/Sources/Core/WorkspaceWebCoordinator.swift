@@ -676,7 +676,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         let passiveUsageScript = WKUserScript(
             source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: false),
             injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+            forMainFrameOnly: false
         )
         config.userContentController.addUserScript(passiveUsageScript)
 

@@ -13,6 +13,7 @@ struct LiquidGlassRootView: View {
                 .accessibilityHidden(true)
 
             Color(uiColor: .systemBackground)
+                .opacity(0.996)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)

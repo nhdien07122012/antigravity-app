@@ -108,7 +108,7 @@ struct InteractiveUsageSheetView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
 }
 
-private final class InteractiveUsageWebViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
+private final class InteractiveUsageWebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private let targetUrl: URL
     private let workspace: RemoteWorkspace?
     private let autoCloseOnCapture: Bool
@@ -160,10 +160,17 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
         let proxy = WeakUsageScriptMessageHandler(delegate: self)
         config.userContentController.add(proxy, name: "antigravityUsage")
 
+        let earlyScript = WKUserScript(
+            source: UsageQuotaService.shared.buildEarlyStartJavaScript(spoofVisibility: false),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(earlyScript)
+
         let script = WKUserScript(
             source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: true),
             injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+            forMainFrameOnly: false
         )
         config.userContentController.addUserScript(script)
 
@@ -171,6 +178,7 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         view.addSubview(webView)
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -191,11 +199,18 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
     }
 
     @objc private func handleReadNow() {
-        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(true);", completionHandler: nil)
+        webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(true);", completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(false);", completionHandler: nil)
+        webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(false);", completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil {
+            webView.load(navigationAction.request)
+        }
+        return nil
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -237,6 +252,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private var activeFetchLiveUrl: URL?
     private var hasAttemptedAccountMismatchRecovery = false
     private var didStartInitialProbeOnLoad = false
+    private var collectedFrameDiags: [String] = []
     private var timeoutTask: Task<Void, Never>?
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
 
@@ -291,7 +307,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         let host = resolvedHostUrl?.host ?? "antigravity.google.com"
         let baseRoot = "\(scheme)://\(host)/"
 
-        // Derive most accurate session index (workspace metadata or active WebView URL /u/<N>/)
         let liveIdx = resolvedHostUrl.flatMap { WorkspaceStore.shared.extractSessionIndex(from: $0) }
         let wsIdx = workspace?.sessionIndex
         let chosenIdx = (wsIdx?.isEmpty == false) ? wsIdx : liveIdx
@@ -346,6 +361,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         activeFetchLiveUrl = liveUrl
         hasAttemptedAccountMismatchRecovery = false
         didStartInitialProbeOnLoad = false
+        collectedFrameDiags = []
 
         let key = accountKey(for: workspace)
         if let cached = cachedSnapshots[key] {
@@ -364,7 +380,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         } else {
             didStartInitialProbeOnLoad = true
             syncState = .loading("Đang mở bảng Usage tự động...")
-            wv.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(true);", completionHandler: nil)
+            wv.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(true);", completionHandler: nil)
         }
     }
 
@@ -384,20 +400,19 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             guard self.syncState.isLoading else { return }
 
             if let wv = self.probeWebView {
-                wv.evaluateJavaScript("window.__agGetUsageDiagnostics && window.__agGetUsageDiagnostics();") { [weak self] result, _ in
-                    Task { @MainActor [weak self] in
-                        guard let self = self, self.syncState.isLoading else { return }
-                        if let diag = result as? String, !diag.isEmpty {
-                            self.lastDiagnostics = diag
-                        }
-                        self.syncState = .error("Chưa tự động mở được bảng Usage. Nhấn \"Mở Bảng Usage Gốc\" để hệ thống tự đồng bộ ngay khi bạn mở Usage.")
-                        self.completePendingContinuations()
-                    }
+                self.collectedFrameDiags = []
+                wv.evaluateJavaScript("window.__agRequestAllFramesDiag && window.__agRequestAllFramesDiag();", completionHandler: nil)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled, self.syncState.isLoading else { return }
+
+                if !self.collectedFrameDiags.isEmpty {
+                    self.lastDiagnostics = self.collectedFrameDiags.joined(separator: "\n---\n")
+                } else {
+                    self.lastDiagnostics = "URL=\(wv.url?.absoluteString ?? "nil") | no-diag-frame"
                 }
-            } else {
-                self.syncState = .error("Chưa tự động mở được bảng Usage (hết thời gian chờ).")
-                self.completePendingContinuations()
             }
+            self.syncState = .error("Chưa tự động mở được bảng Usage. Nhấn \"Mở Usage Gốc\" để hệ thống tự đồng bộ ngay khi bạn mở Usage.")
+            self.completePendingContinuations()
         }
     }
 
@@ -406,7 +421,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         let detectedEmail = (body["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let detectedSessionIdx = (body["sessionIndex"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Check expected Gmail account when running background probe
         if source == "probe",
            let ws = workspace ?? activeFetchWorkspace,
            ws.isAccountExplicitlySelected == true,
@@ -517,10 +531,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         let proxy = WeakUsageScriptMessageHandler(delegate: self)
         config.userContentController.add(proxy, name: "antigravityUsage")
 
+        let earlyScript = WKUserScript(
+            source: buildEarlyStartJavaScript(spoofVisibility: true),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(earlyScript)
+
         let script = WKUserScript(
             source: buildProbeJavaScript(autoNavigate: true),
             injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+            forMainFrameOnly: false
         )
         config.userContentController.addUserScript(script)
 
@@ -550,7 +571,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             syncState = .loading("Đang tìm và mở mục Usage...")
         }
         let resetArg = shouldReset ? "true" : "false"
-        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(\(resetArg));", completionHandler: nil)
+        webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(\(resetArg));", completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -581,6 +602,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             if let text = body["message"] as? String, syncState.isLoading {
                 syncState = .loading(text)
             }
+        case "usageFrameDiag":
+            if let diag = body["diagnostics"] as? String, !diag.isEmpty {
+                if !collectedFrameDiags.contains(diag) {
+                    collectedFrameDiags.append(diag)
+                }
+            }
         case "usageLoginRequired":
             timeoutTask?.cancel()
             syncState = .loginRequired("Phiên Google chưa đăng nhập hoặc cần xác nhận tài khoản.")
@@ -588,7 +615,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         case "usageProbeFailed":
             timeoutTask?.cancel()
             if let diag = body["diagnostics"] as? String, !diag.isEmpty {
-                lastDiagnostics = diag
+                collectedFrameDiags.append(diag)
+                lastDiagnostics = collectedFrameDiags.joined(separator: "\n---\n")
             }
             let msg = body["message"] as? String ?? "Chưa tìm thấy bảng Usage trên giao diện web."
             syncState = .error(msg)
@@ -598,11 +626,81 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
     }
 
-    // MARK: - Shadow-DOM-Piercing Usage Extractor & Smart Probe JS
+    // MARK: - AtDocumentStart Visibility & Frame-Loop Keep-Alive Script
+    func buildEarlyStartJavaScript(spoofVisibility: Bool) -> String {
+        let spoofFlag = spoofVisibility ? "true" : "false"
+        return """
+        (function() {
+            if (window.__agEarlyUsageHooked) return;
+            window.__agEarlyUsageHooked = true;
+
+            if (\(spoofFlag)) {
+                try {
+                    Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                    Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                    document.hasFocus = function() { return true; };
+                } catch(e) {}
+
+                try {
+                    const origRAF = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+                    const origCAF = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
+                    const rafHandles = {};
+                    let nextHandle = 1;
+
+                    window.requestAnimationFrame = function(cb) {
+                        const h = nextHandle++;
+                        const rec = { done: false, tid: 0, oid: 0 };
+                        rafHandles[h] = rec;
+
+                        rec.tid = setTimeout(function() {
+                            if (!rec.done) {
+                                rec.done = true;
+                                delete rafHandles[h];
+                                try { cb(performance.now()); } catch(e) {}
+                            }
+                        }, 32);
+
+                        if (origRAF) {
+                            try {
+                                rec.oid = origRAF(function(ts) {
+                                    if (!rec.done) {
+                                        rec.done = true;
+                                        clearTimeout(rec.tid);
+                                        delete rafHandles[h];
+                                        try { cb(ts); } catch(e) {}
+                                    }
+                                });
+                            } catch(e) {}
+                        }
+                        return h;
+                    };
+
+                    window.cancelAnimationFrame = function(h) {
+                        const rec = rafHandles[h];
+                        if (!rec) return;
+                        rec.done = true;
+                        if (rec.tid) clearTimeout(rec.tid);
+                        if (rec.oid && origCAF) {
+                            try { origCAF(rec.oid); } catch(e) {}
+                        }
+                        delete rafHandles[h];
+                    };
+                } catch(e) {}
+            }
+        })();
+        """
+    }
+
+    // MARK: - Shadow-DOM & Iframe-Piercing Usage Extractor + Smart Probe JS
     func buildProbeJavaScript(autoNavigate: Bool) -> String {
         let autoFlag = autoNavigate ? "true" : "false"
         return """
         (function() {
+            const host = (window.location.hostname || '').toLowerCase();
+            const isTopFrame = (window === window.top);
+            if (!isTopFrame && (host.indexOf('ogs.google.') !== -1 || host.indexOf('accounts.google.') !== -1 || host.indexOf('gstatic.') !== -1)) {
+                return;
+            }
             if (window.__agUsageProbeInstalled) return;
             window.__agUsageProbeInstalled = true;
 
@@ -614,7 +712,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 } catch(e) {}
             }
 
-            // Traverse Light DOM + Open Shadow DOMs recursively
+            // Traverse Light DOM + Open Shadow DOMs + Same-Origin Iframes recursively
             function collectElementsDeep(root, selectorList) {
                 const results = [];
                 const stack = [root || document];
@@ -633,6 +731,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                             const child = allChildren[i];
                             if (child.shadowRoot) {
                                 stack.push(child.shadowRoot);
+                            }
+                            if (child.tagName === 'IFRAME') {
+                                try {
+                                    if (child.contentDocument) stack.push(child.contentDocument);
+                                } catch(e) {}
                             }
                         }
                     }
@@ -654,6 +757,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                     if (cur.shadowRoot) {
                         stack.push(cur.shadowRoot);
+                    }
+                    if (cur.tagName === 'IFRAME') {
+                        try {
+                            if (cur.contentDocument && cur.contentDocument.body) stack.push(cur.contentDocument.body);
+                        } catch(e) {}
                     }
                     const kids = cur.childNodes;
                     if (kids && kids.length > 0) {
@@ -771,7 +879,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                 }
 
-                // Walk up from visible quota text node across Light + Shadow DOM
                 const tNodes = collectTextNodesDeep(document.body || document.documentElement);
                 let anchorEl = null;
                 for (let i = 0; i < tNodes.length; i++) {
@@ -813,7 +920,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     if (!text) continue;
                     const parent = node.parentElement || parentOrShadowHost(node);
                     if (!parent || !isVisible(parent)) continue;
-                    // Ignore hidden Material symbol font ligature icons like "chevron_left"
                     const cls = (parent.className && typeof parent.className === 'string') ? parent.className : '';
                     if (/material-icons|google-symbols|material-symbols/i.test(cls) && /^[a-z0-9_]+$/.test(text)) {
                         continue;
@@ -994,7 +1100,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 const tNodes = collectTextNodesDeep(document.body || document.documentElement);
                 for (let i = tNodes.length - 1; i >= 0; i--) {
                     const v = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (/^(usage|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|quota|hạn\\s*mức)$/i.test(v)) {
+                    if (/^(usage|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|quota|limits|hạn\\s*mức)$/i.test(v)) {
                         const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
                         if (!parent || !isVisible(parent)) continue;
                         if (closestDeep(parent, 'textarea, [contenteditable="true"], pre, code, h1, h2')) continue;
@@ -1002,7 +1108,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         const r = parent.getBoundingClientRect();
                         if (r.width < 10 || r.height < 8) continue;
 
-                        // Skip "< Usage" heading at top of modal
                         const headerCheck = parentOrShadowHost(parent);
                         if (headerCheck) {
                             const ht = (headerCheck.innerText || '').trim();
@@ -1106,7 +1211,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     addHeaderCandidate(all[i]);
                 }
 
-                // Fallback: catch React <div style="cursor:pointer"><svg/></div> without button/role
                 if (scored.length === 0) {
                     const svgs = collectElementsDeep(document, 'svg');
                     for (let i = 0; i < svgs.length; i++) {
@@ -1118,7 +1222,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                 }
 
-                // Order: highest score first, then middle toolbar icon (prefer index 1 over Search at index 0)
                 scored.sort(function(a, b) {
                     if (b.score !== a.score) return b.score - a.score;
                     return a.left - b.left;
@@ -1127,24 +1230,63 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return scored;
             }
 
-            function collectDiagnosticsString() {
+            function collectFrameDiag() {
                 try {
                     const topBtns = inspectTopBarCandidates().slice(0, 6).map(function(c) {
                         return c.label + '@x' + Math.round(c.left);
                     });
                     const acct = readAccount();
+                    const iframes = Array.from(document.querySelectorAll('iframe')).map(function(fr) {
+                        const r = fr.getBoundingClientRect();
+                        return (fr.src || fr.id || 'no-src').slice(0, 60) + '(' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
+                    });
                     const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog').filter(isVisible);
                     const dlgText = dialogs.map(function(d) {
-                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 120);
+                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 100);
                     }).join(' | ');
-                    const bodyTxt = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 140);
-                    return 'URL=' + location.href.slice(0, 80) + ' | email=' + (acct.email || '-') + ' | btns=[' + topBtns.join(',') + '] | dlgs=[' + dlgText + '] | body=' + bodyTxt;
+                    const bodyTxt = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+                    const vis = document.visibilityState + '/' + (document.hidden ? 'H' : 'V');
+                    const wh = (window.innerWidth || 0) + 'x' + (window.innerHeight || 0);
+                    return '[' + (isTopFrame ? 'TOP' : 'IFRAME') + ' ' + vis + ' ' + wh + '] ' +
+                        location.href.slice(0, 75) + ' | email=' + (acct.email || '-') +
+                        ' | iframes=' + JSON.stringify(iframes) +
+                        ' | btns=[' + topBtns.join(',') + '] | dlgs=[' + dlgText + '] | body=' + bodyTxt;
                 } catch(e) {
                     return 'diag-err';
                 }
             }
 
-            window.__agGetUsageDiagnostics = collectDiagnosticsString;
+            window.__agGetUsageDiagnostics = collectFrameDiag;
+
+            function broadcastToChildFrames(msg) {
+                try {
+                    for (let i = 0; i < window.frames.length; i++) {
+                        try { window.frames[i].postMessage(msg, '*'); } catch(e) {}
+                    }
+                } catch(e) {}
+            }
+
+            window.__agBroadcastUsageTrigger = function(reset) {
+                if (window.__agRunUsageProbe) {
+                    window.__agRunUsageProbe(!!reset);
+                }
+                broadcastToChildFrames({ type: '__AG_TRIGGER_USAGE_PROBE__', reset: !!reset });
+            };
+
+            window.__agRequestAllFramesDiag = function() {
+                postMsg({ action: 'usageFrameDiag', diagnostics: collectFrameDiag() });
+                broadcastToChildFrames({ type: '__AG_COLLECT_USAGE_DIAG__' });
+            };
+
+            window.addEventListener('message', function(ev) {
+                const d = ev && ev.data;
+                if (!d || typeof d !== 'object') return;
+                if (d.type === '__AG_TRIGGER_USAGE_PROBE__') {
+                    window.__agBroadcastUsageTrigger(!!d.reset);
+                } else if (d.type === '__AG_COLLECT_USAGE_DIAG__') {
+                    window.__agRequestAllFramesDiag();
+                }
+            });
 
             let probeActive = false;
             let probeTimer = null;
@@ -1152,7 +1294,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
             let lastEmittedHash = '';
-            let lastNavUrl = location.href;
 
             function emitIfSnapshotReady(force) {
                 const snap = extractUsageSnapshot();
@@ -1182,12 +1323,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             function probeTick() {
                 if (!probeActive) return;
 
-                if (location.href !== lastNavUrl) {
-                    lastNavUrl = location.href;
-                }
-
-                const host = (window.location.hostname || '').toLowerCase();
-                if (host.indexOf('accounts.google.') !== -1) {
+                if (isTopFrame && host.indexOf('accounts.google.') !== -1) {
                     postMsg({ action: 'usageLoginRequired' });
                     stopProbe();
                     return;
@@ -1203,7 +1339,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                // Step A: Look for visible Usage menu item first
                 const usageBtn = findUsageButtonElement();
                 if (usageBtn) {
                     clickedUsageAt = now;
@@ -1217,7 +1352,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                // Step B: Wait 1100ms after tapping Settings candidate for bottom sheet animation
                 if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1100) {
                     return;
                 }
@@ -1228,7 +1362,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 }
 
                 if (clickedSettingsAt > 0) {
-                    // Close non-Usage dialog/popover cleanly before trying next header icon
                     try {
                         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
                     } catch(e) {}
@@ -1241,10 +1374,15 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     postMsg({ action: 'usageProgress', message: 'Đang mở cài đặt tài khoản...' });
                     simulateTap(picked.el);
                 } else {
+                    window.__agRequestAllFramesDiag();
+                    if (isTopFrame && document.querySelectorAll('iframe').length > 0) {
+                        stopProbe();
+                        return;
+                    }
                     postMsg({
                         action: 'usageProbeFailed',
-                        message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Bảng Usage Gốc" để đồng bộ trực tiếp.',
-                        diagnostics: collectDiagnosticsString()
+                        message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Usage Gốc" để đồng bộ trực tiếp.',
+                        diagnostics: collectFrameDiag()
                     });
                     stopProbe();
                 }

@@ -4,6 +4,25 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.2] - Build 39 - 2026-12-09
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để tình trạng `probeWebView` chỉ dừng ở vỏ HTML `"Skip to main content feedback"` (`btns=[]`): thêm cơ chế chống đóng băng hiển thị/tiết lưu `requestAnimationFrame` ở thời điểm `.atDocumentStart`, bật quét đa khung (`forMainFrameOnly: false`) xuyên cả `<iframe>` lẫn Shadow DOM trên cả 3 lớp (`probeWebView`, `InteractiveUsageWebViewController`, và tab `Không Gian`), bỏ lớp chắn opaque chặn compositing ở `LiquidGlassRootView`, và thu thập chẩn đoán đầy đủ từ mọi iframe.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Bổ sung `buildEarlyStartJavaScript(spoofVisibility:)` nạp tại `.atDocumentStart` (`forMainFrameOnly: false`): giữ `document.hidden = false`, `document.visibilityState = 'visible'`, `document.hasFocus() = true` và bọc `requestAnimationFrame` + `setTimeout(32ms)` fallback để Google Wiz/React không bị đóng băng trong `WKWebView` nền.
+    - Chuyển `buildProbeJavaScript` sang `forMainFrameOnly: false` ở cả `probeWebView` và `InteractiveUsageWebViewController`, bổ sung chui vào `iframe.contentDocument` cùng truyền thông điệp `window.postMessage` tới mọi khung con (`__AG_TRIGGER_USAGE_PROBE__`, `__AG_COLLECT_USAGE_DIAG__`) và chỉ báo `usageLoginRequired` từ khung chính (`isTopFrame`).
+    - Mở rộng `collectFrameDiag()` ghi nhận trạng thái `TOP`/`IFRAME`, `visibilityState`, kích thước khung hình và danh sách `iframes`.
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`: Đổi `passiveUsageScript` sang `forMainFrameOnly: false`.
+  - `ios/App/App/Sources/Views/LiquidGlassRootView.swift`: Giảm lớp chắn nền xuống `.opacity(0.996)` để không bị CoreAnimation pruning đánh dấu che khuất 100%.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng lên `v1.2.2 (Build 39)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.1] - Build 38 - 2026-12-09
 - **Commit:** `583f0fe`
 - **GitHub Actions Run:** `#48307055359` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
