@@ -4,6 +4,24 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.3] - Build 40 - 2026-12-09
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để bước điều hướng bên trong bảng `Settings` của Antigravity (`antigravity.static.usercontent.goog/web/2.39.0/`): tự động cuộn hộp thoại `Settings`, mở rộng nhận diện từ khóa & khám phá tuần tự các mục con (`Usage` ẩn dưới màn hình, `Models`, tài khoản/gói dịch vụ ở cuối danh sách `Settings`) kèm tự học đường dẫn từ `Mở Usage Gốc` và ưu tiên hiển thị dữ liệu hạn mức đã lưu ở đầu màn hình.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Bổ sung cơ chế tự cuộn vùng cuộn bên trong `Settings` (`scrollDialogContainers`) và tự khám phá các mục con (`findSubmenuCandidatesInDialog` cho `Models`, hồ sơ/tài khoản Google AI, cùng nút quay lại `<` `findDialogBackButton`) khi nút `mobile-open-settings` vừa được bấm mở ra.
+    - Mở rộng `findUsageButtonElement()` tìm bất kỳ cụm từ chứa `usage`/`quota`/`hạn mức` hoặc nhãn đã tự học (`ag_usage_learned_labels_v1`) từ chuỗi click `clickTrail` khi người dùng từng mở thành công trong `Mở Usage Gốc`.
+    - Khử trùng lặp dòng chẩn đoán (`collectedFrameDiags`) và tăng giới hạn text chẩn đoán hộp thoại lên 480 ký tự.
+  - `ios/App/App/Sources/Views/UsageTabView.swift`: Đưa `quotaGroupsSection` lên ngay dưới `accountHeaderCard` (phía trên banner cảnh báo nếu đã có snapshot cache) để người dùng luôn xem được số liệu mới nhất ngay khi chạm tab.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.3 (Build 40)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.2] - Build 39 - 2026-12-09
 - **Commit:** `1581088`
 - **GitHub Actions Run:** `#48310672199` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)

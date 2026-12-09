@@ -257,7 +257,34 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
 
     private let cacheStorageKey = "ag_usage_quota_snapshots_v1"
+    private let learnedLabelsStorageKey = "ag_usage_learned_labels_v1"
     private let staleThresholdSeconds: TimeInterval = 45.0
+
+    private var learnedMenuLabels: [String] {
+        UserDefaults.standard.stringArray(forKey: learnedLabelsStorageKey) ?? []
+    }
+
+    private func recordLearnedLabels(_ rawLabels: [String]) {
+        let ignored: Set<String> = ["settings", "close", "done", "cancel", "hủy", "đóng", "<", "back"]
+        var existing = learnedMenuLabels
+        var changed = false
+        for raw in rawLabels {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = clean.lowercased()
+            if clean.count >= 2 && clean.count <= 40 && !ignored.contains(lower) {
+                if !existing.contains(where: { $0.lowercased() == lower }) {
+                    existing.insert(clean, at: 0)
+                    changed = true
+                }
+            }
+        }
+        if existing.count > 8 {
+            existing = Array(existing.prefix(8))
+        }
+        if changed {
+            UserDefaults.standard.set(existing, forKey: learnedLabelsStorageKey)
+        }
+    }
 
     private override init() {
         super.init()
@@ -478,6 +505,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         guard !parsedGroups.isEmpty else { return }
 
         let targetWs = workspace ?? activeFetchWorkspace
+        if let trail = body["clickTrail"] as? [String], !trail.isEmpty {
+            recordLearnedLabels(trail)
+        }
         let resolvedEmail = (detectedEmail?.isEmpty == false) ? detectedEmail : targetWs?.accountEmail
         let resolvedSessionIdx = (detectedSessionIdx?.isEmpty == false) ? detectedSessionIdx : targetWs?.sessionIndex
 
@@ -615,7 +645,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         case "usageProbeFailed":
             timeoutTask?.cancel()
             if let diag = body["diagnostics"] as? String, !diag.isEmpty {
-                collectedFrameDiags.append(diag)
+                if !collectedFrameDiags.contains(diag) {
+                    collectedFrameDiags.append(diag)
+                }
                 lastDiagnostics = collectedFrameDiags.joined(separator: "\n---\n")
             }
             let msg = body["message"] as? String ?? "Chưa tìm thấy bảng Usage trên giao diện web."
@@ -694,6 +726,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     // MARK: - Shadow-DOM & Iframe-Piercing Usage Extractor + Smart Probe JS
     func buildProbeJavaScript(autoNavigate: Bool) -> String {
         let autoFlag = autoNavigate ? "true" : "false"
+        let learnedJsonData = try? JSONSerialization.data(withJSONObject: learnedMenuLabels, options: [])
+        let learnedJsonStr = learnedJsonData.flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let escapedLearnedJson = learnedJsonStr
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         return """
         (function() {
             const host = (window.location.hostname || '').toLowerCase();
@@ -703,6 +740,20 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
             if (window.__agUsageProbeInstalled) return;
             window.__agUsageProbeInstalled = true;
+
+            const LEARNED_LABELS = JSON.parse("\(escapedLearnedJson)");
+            let userClickTrail = [];
+            try {
+                document.addEventListener('click', function(ev) {
+                    if (!ev.isTrusted) return;
+                    const t = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex]') : ev.target;
+                    const raw = t ? (t.innerText || t.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim() : '';
+                    if (raw && raw.length >= 2 && raw.length <= 40) {
+                        userClickTrail.push(raw);
+                        if (userClickTrail.length > 6) userClickTrail.shift();
+                    }
+                }, true);
+            } catch(e) {}
 
             function postMsg(payload) {
                 try {
@@ -1100,7 +1151,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 const tNodes = collectTextNodesDeep(document.body || document.documentElement);
                 for (let i = tNodes.length - 1; i >= 0; i--) {
                     const v = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (/^(usage|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|quota|limits|hạn\\s*mức)$/i.test(v)) {
+                    if (!v || v.length > 42) continue;
+
+                    const matchesLearned = LEARNED_LABELS.some(function(lbl) {
+                        return lbl.toLowerCase() === v.toLowerCase();
+                    });
+                    const matchesUsageKeyword = (/\\b(usage|quota|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|usage\\s*&\\s*quota|subscription\\s*&\\s*usage)\\b|hạn\\s*mức/i.test(v));
+
+                    if (matchesLearned || matchesUsageKeyword) {
                         const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
                         if (!parent || !isVisible(parent)) continue;
                         if (closestDeep(parent, 'textarea, [contenteditable="true"], pre, code, h1, h2')) continue;
@@ -1108,6 +1166,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         const r = parent.getBoundingClientRect();
                         if (r.width < 10 || r.height < 8) continue;
 
+                        // Skip "< Usage" heading at top of sheet or "Give Feedback"
+                        if (/feedback/i.test(v)) continue;
                         const headerCheck = parentOrShadowHost(parent);
                         if (headerCheck) {
                             const ht = (headerCheck.innerText || '').trim();
@@ -1130,6 +1190,108 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 for (let i = ariaCandidates.length - 1; i >= 0; i--) {
                     const el = ariaCandidates[i];
                     if (isVisible(el)) return el;
+                }
+                return null;
+            }
+
+            function getOpenDialogs() {
+                return collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog').filter(isVisible);
+            }
+
+            function isSettingsDialogOpen() {
+                const dialogs = getOpenDialogs();
+                for (let i = dialogs.length - 1; i >= 0; i--) {
+                    const txt = (dialogs[i].innerText || collectElementVisibleTextDeep(dialogs[i])).toLowerCase();
+                    if (txt.indexOf('general') !== -1 || txt.indexOf('appearance') !== -1 || txt.indexOf('notifications') !== -1 || txt.indexOf('models') !== -1 || txt.indexOf('settings') !== -1) {
+                        return dialogs[i];
+                    }
+                }
+                return null;
+            }
+
+            function scrollDialogContainers(dlg) {
+                if (!dlg) return false;
+                let scrolledAny = false;
+                const scrollables = [dlg].concat(collectElementsDeep(dlg, '*'));
+                for (let i = 0; i < scrollables.length; i++) {
+                    const el = scrollables[i];
+                    if (el.scrollHeight && el.clientHeight && el.scrollHeight > el.clientHeight + 20) {
+                        const prev = el.scrollTop || 0;
+                        el.scrollTop = Math.min(el.scrollHeight, prev + Math.max(260, el.clientHeight * 0.7));
+                        if ((el.scrollTop || 0) !== prev) {
+                            scrolledAny = true;
+                        }
+                    }
+                }
+                return scrolledAny;
+            }
+
+            function findSubmenuCandidatesInDialog(dlg, triedMap) {
+                if (!dlg) return [];
+                const tNodes = collectTextNodesDeep(dlg);
+                const picks = [];
+                const seenLabels = new Set();
+
+                for (let i = 0; i < tNodes.length; i++) {
+                    const text = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                    if (!text || text.length < 2 || text.length > 48) continue;
+                    const lower = text.toLowerCase();
+                    if (triedMap[lower] || seenLabels.has(lower)) continue;
+
+                    const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                    if (!parent || !isVisible(parent)) continue;
+                    if (closestDeep(parent, 'textarea, input, h1, h2')) continue;
+
+                    // Skip obvious non-quota sections
+                    if (/^(settings|general|application|appearance|shortcuts|notifications|browser|give feedback|close|done|sign out|<)$/i.test(lower)) {
+                        continue;
+                    }
+
+                    let priority = 0;
+                    if (LEARNED_LABELS.some(function(l) { return l.toLowerCase() === lower; })) {
+                        priority = 300;
+                    } else if (/\\b(usage|quota)\\b/i.test(lower)) {
+                        priority = 250;
+                    } else if (/^models$/i.test(lower)) {
+                        priority = 150;
+                    } else if (/google\\s*ai|ai\\s*pro|ai\\s*ultra|plan|subscription|billing|account|@/i.test(lower)) {
+                        priority = 120;
+                    } else {
+                        // Also check user profile / trailing row (like "Giàu Lê" at bottom of Settings)
+                        const clickableParent = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], a, [tabindex], [jsaction]');
+                        if (clickableParent) {
+                            const cr = clickableParent.getBoundingClientRect();
+                            if (cr.width >= 150 && cr.top >= 120) {
+                                priority = 40;
+                            }
+                        }
+                    }
+
+                    if (priority > 0) {
+                        const target = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex], [jsaction]') || parent;
+                        if (target && isVisible(target)) {
+                            seenLabels.add(lower);
+                            picks.push({ el: target, key: lower, label: text, priority: priority });
+                        }
+                    }
+                }
+
+                picks.sort(function(a, b) { return b.priority - a.priority; });
+                return picks;
+            }
+
+            function findDialogBackButton(dlg) {
+                if (!dlg) return null;
+                const btns = collectElementsDeep(dlg, 'button, [role="button"], md-icon-button');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const r = b.getBoundingClientRect();
+                    if (r.top <= 160 && r.left <= 95 && r.width <= 64) {
+                        const aria = (b.getAttribute('aria-label') || b.innerText || '').toLowerCase();
+                        if (/close|đóng|x/i.test(aria) && !/back|chevron|arrow/i.test(aria)) continue;
+                        return b;
+                    }
                 }
                 return null;
             }
@@ -1242,7 +1404,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     });
                     const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog').filter(isVisible);
                     const dlgText = dialogs.map(function(d) {
-                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 100);
+                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 480);
                     }).join(' | ');
                     const bodyTxt = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 120);
                     const vis = document.visibilityState + '/' + (document.hidden ? 'H' : 'V');
@@ -1293,6 +1455,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let clickedUsageAt = 0;
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
+            let dialogScrollCount = 0;
+            let triedSubmenuMap = {};
+            let subMenuOpenedAt = 0;
             let lastEmittedHash = '';
 
             function emitIfSnapshotReady(force) {
@@ -1306,6 +1471,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     action: 'usageSnapshotDetected',
                     email: acct.email,
                     sessionIndex: acct.sessionIndex,
+                    clickTrail: userClickTrail,
                     snapshot: snap
                 });
                 stopProbe();
@@ -1352,29 +1518,68 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
+                if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < 1100) {
+                    return;
+                }
+
+                const openSettingsDlg = isSettingsDialogOpen();
+                if (openSettingsDlg) {
+                    // 1. Scroll down inside Settings sheet to reveal any rows below fold (e.g. Usage below Giàu Lê)
+                    if (dialogScrollCount < 2) {
+                        dialogScrollCount++;
+                        if (scrollDialogContainers(openSettingsDlg)) {
+                            postMsg({ action: 'usageProgress', message: 'Đang cuộn tìm mục Usage...' });
+                            return;
+                        }
+                    }
+
+                    // 2. Explore submenus inside Settings (Models, Account/Profile/Plan, Learned)
+                    const subPicks = findSubmenuCandidatesInDialog(openSettingsDlg, triedSubmenuMap);
+                    if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 4) {
+                        const pick = subPicks[0];
+                        triedSubmenuMap[pick.key] = true;
+                        subMenuOpenedAt = now;
+                        postMsg({ action: 'usageProgress', message: 'Đang kiểm tra mục ' + pick.label + '...' });
+                        simulateTap(pick.el);
+                        return;
+                    }
+                } else if (subMenuOpenedAt > 0 && Object.keys(triedSubmenuMap).length < 4) {
+                    // We entered a sub-page of Settings (e.g. Models) that had neither Usage nor % left -> go back
+                    const anyDlg = getOpenDialogs().slice(-1)[0];
+                    const backBtn = findDialogBackButton(anyDlg);
+                    if (backBtn) {
+                        subMenuOpenedAt = now;
+                        simulateTap(backBtn);
+                        return;
+                    }
+                }
+
                 if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1100) {
                     return;
                 }
 
+                // Only click next top-bar icon if we have not exhausted Settings exploration
                 const candidates = inspectTopBarCandidates();
                 if (candidates.length === 0) {
                     return;
                 }
 
-                if (clickedSettingsAt > 0) {
-                    try {
-                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
-                    } catch(e) {}
-                }
-
-                if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6) {
+                if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6 && !openSettingsDlg) {
+                    if (clickedSettingsAt > 0) {
+                        try {
+                            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+                        } catch(e) {}
+                    }
                     const picked = candidates[triedCandidateIndex];
                     triedCandidateIndex++;
                     clickedSettingsAt = now;
+                    dialogScrollCount = 0;
+                    triedSubmenuMap = {};
+                    subMenuOpenedAt = 0;
                     postMsg({ action: 'usageProgress', message: 'Đang mở cài đặt tài khoản...' });
                     simulateTap(picked.el);
-                } else {
-                    window.__agRequestAllFramesDiag();
+                } else if (!openSettingsDlg || Object.keys(triedSubmenuMap).length >= 1) {
+                    const diagStr = collectFrameDiag();
                     if (isTopFrame && document.querySelectorAll('iframe').length > 0) {
                         stopProbe();
                         return;
@@ -1382,7 +1587,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     postMsg({
                         action: 'usageProbeFailed',
                         message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Usage Gốc" để đồng bộ trực tiếp.',
-                        diagnostics: collectFrameDiag()
+                        diagnostics: diagStr
                     });
                     stopProbe();
                 }
@@ -1393,6 +1598,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     clickedUsageAt = 0;
                     clickedSettingsAt = 0;
                     triedCandidateIndex = 0;
+                    dialogScrollCount = 0;
+                    triedSubmenuMap = {};
+                    subMenuOpenedAt = 0;
                     lastEmittedHash = '';
                 }
                 if (!emitIfSnapshotReady(true)) {

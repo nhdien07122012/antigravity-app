@@ -11,8 +11,13 @@ struct UsageTabView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     accountHeaderCard
-                    syncBannerIfNeeded
-                    quotaGroupsSection
+                    if usageService.currentSnapshot != nil {
+                        quotaGroupsSection
+                        syncBannerIfNeeded
+                    } else {
+                        syncBannerIfNeeded
+                        quotaGroupsSection
+                    }
                     fallbackActionsCard
                 }
                 .padding(.horizontal, 16)
