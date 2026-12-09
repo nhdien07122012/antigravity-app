@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.1] - Build 38 - 2026-12-09
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `583f0fe`
+- **GitHub Actions Run:** `#48307055359` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi tự động lấy hạn mức báo hết thời gian chờ (`Chưa tự động mở được bảng Usage`): xuyên Shadow DOM khi dò nút & đọc bảng Usage, loại bỏ nhầm lẫn bấm link logo header gây vòng lặp tải lại, loại bỏ giới hạn độ cao `<span>` & khắc phục độ ưu tiên icon bánh răng SVG 1-path, bỏ `.opacity(0.01)` gây tiết lưu WebKit ở `QuotaProbeHostView`, tự động đóng sheet `Bảng Usage Trực Tiếp` ngay khi đồng bộ xong và bổ sung chi tiết chẩn đoán kỹ thuật.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -19,7 +19,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.1 (Build 38)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert 583f0fe --no-edit
   ```
 
 ---
