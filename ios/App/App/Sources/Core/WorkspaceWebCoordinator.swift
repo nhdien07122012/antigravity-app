@@ -121,6 +121,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         workspaces.first { $0.id == activeWorkspaceId }
     }
 
+    var activeLiveWebUrl: URL? {
+        webViews[activeWorkspaceId]?.url
+    }
+
     var activeAccountDisplay: String {
         guard let ws = activeWorkspace else { return "Tự động theo phiên Web" }
         if let email = ws.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
@@ -711,7 +715,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         syncNavigationState()
         suppressNotifications(for: 3.5)
         dispatchWakeupEventsToActiveWebView()
-        UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, forceRefreshIfVisibleTab: selectedTab)
+        UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, liveUrl: activeLiveWebUrl, forceRefreshIfVisibleTab: selectedTab)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -1225,7 +1229,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             )
             print("[Account] Persisted switched Gmail: \(cleanEmail) (sessionIndex=\(targetIdx))")
             flushWebViewPersistence()
-            UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, forceRefreshIfVisibleTab: selectedTab)
+            UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, liveUrl: activeLiveWebUrl, forceRefreshIfVisibleTab: selectedTab)
         }
     }
 

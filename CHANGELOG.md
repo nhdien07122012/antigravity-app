@@ -4,6 +4,26 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.1] - Build 38 - 2026-12-09
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi tự động lấy hạn mức báo hết thời gian chờ (`Chưa tự động mở được bảng Usage`): xuyên Shadow DOM khi dò nút & đọc bảng Usage, loại bỏ nhầm lẫn bấm link logo header gây vòng lặp tải lại, loại bỏ giới hạn độ cao `<span>` & khắc phục độ ưu tiên icon bánh răng SVG 1-path, bỏ `.opacity(0.01)` gây tiết lưu WebKit ở `QuotaProbeHostView`, tự động đóng sheet `Bảng Usage Trực Tiếp` ngay khi đồng bộ xong và bổ sung chi tiết chẩn đoán kỹ thuật.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Bổ sung duyệt xuyên Shadow DOM (`collectElementsDeep`, `collectTextNodesDeep`, `closestDeep`) cho cả bộ tìm nút Cài đặt, tìm dòng `Usage` và trích xuất bảng hạn mức.
+    - Loại bỏ thẻ `<a>` điều hướng và vùng logo bên trái khỏi danh sách nút cài đặt, nâng điểm SVG bánh răng 1-path và thêm fallback icon bọc `<div cursor:pointer>`; không reset bộ đếm `triedCandidateIndex` khi SPA `didFinish` lặp lại.
+    - Cho phép đọc chữ `Usage` ở `<span>` nhỏ (`height >= 8`), gửi sự kiện chạm kèm `composed: true` + tọa độ tâm nút, đọc trực tiếp `activeLiveWebUrl` làm nguồn URL chính xác theo `/u/<N>/`, tăng timeout lên 24s và thu thập `__agGetUsageDiagnostics()`.
+    - Nâng cấp `InteractiveUsageWebViewController` tự động đóng (`autoCloseOnCapture`) và trả về giao diện gốc ngay khi bắt được bảng `Usage`, kèm nút `"Đọc Ngay"`.
+  - `ios/App/App/Sources/Views/LiquidGlassRootView.swift`: Đặt `QuotaProbeHostView` ở độ mờ `1.0` sau lớp khiên `Color(uiColor: .systemBackground)` (ẩn hoàn toàn khỏi mắt nhưng giữ nguyên WebKit rendering) và truyền `activeLiveWebUrl`.
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift` & `Views/UsageTabView.swift`: Bổ sung `activeLiveWebUrl`, hiển thị gọn nút `Mở Usage Gốc` 1 dòng và `DisclosureGroup("Chi tiết chẩn đoán")` khi có lỗi.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.1 (Build 38)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.0] - Build 37 - 2026-12-09
 - **Commit:** `f16ac7e`
 - **GitHub Actions Run:** `#48304558660` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)

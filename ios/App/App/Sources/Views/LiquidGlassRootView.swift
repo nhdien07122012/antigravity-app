@@ -6,10 +6,14 @@ struct LiquidGlassRootView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Keep background Usage probe WebView alive inside active Window across all tabs
+            // Keep background Usage probe WebView alive at full alpha inside active Window behind solid shield
             QuotaProbeHostView(controller: UsageQuotaService.shared.probeHostController)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            Color(uiColor: .systemBackground)
+                .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
@@ -38,7 +42,7 @@ struct LiquidGlassRootView: View {
             .liquidGlassTabBarMinimize(engine.tabBarAutoMinimize)
             .onChange(of: engine.selectedTab) { _, newTab in
                 if newTab == .usage {
-                    UsageQuotaService.shared.onUsageTabSelected(workspace: engine.activeWorkspace)
+                    UsageQuotaService.shared.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl)
                 }
             }
 

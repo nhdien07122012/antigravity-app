@@ -21,12 +21,12 @@ struct UsageTabView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .refreshable {
-                await usageService.refreshUsageAsync(workspace: engine.activeWorkspace)
+                await usageService.refreshUsageAsync(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl)
             }
             .navigationTitle("Hạn Mức")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                usageService.onUsageTabSelected(workspace: engine.activeWorkspace)
+                usageService.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -41,7 +41,7 @@ struct UsageTabView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
-                            usageService.refreshUsage(workspace: engine.activeWorkspace, forceReload: true)
+                            usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
                         } label: {
                             Label("Đồng Bộ Lại Dữ Liệu", systemImage: "arrow.triangle.2.circlepath")
                         }
@@ -73,7 +73,7 @@ struct UsageTabView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        usageService.refreshUsage(workspace: engine.activeWorkspace, forceReload: true)
+                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
                     } label: {
                         Text("Làm Mới")
                             .lineLimit(1)
@@ -84,8 +84,12 @@ struct UsageTabView: View {
             }
             .sheet(isPresented: $showInteractiveWebSheet) {
                 InteractiveUsageSheetView(
-                    targetUrl: usageService.effectiveProbeUrl(for: engine.activeWorkspace),
-                    workspace: engine.activeWorkspace
+                    targetUrl: usageService.effectiveProbeUrl(for: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl),
+                    workspace: engine.activeWorkspace,
+                    autoCloseOnCapture: true,
+                    onCaptured: {
+                        showInteractiveWebSheet = false
+                    }
                 )
             }
         }
@@ -258,10 +262,11 @@ struct UsageTabView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button {
-                        usageService.refreshUsage(workspace: engine.activeWorkspace, forceReload: true)
+                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
                     } label: {
                         Label("Thử Lại", systemImage: "arrow.clockwise")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(Color.blue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -272,14 +277,28 @@ struct UsageTabView: View {
                     Button {
                         showInteractiveWebSheet = true
                     } label: {
-                        Label("Mở Bảng Usage Gốc", systemImage: "globe")
+                        Label("Mở Usage Gốc", systemImage: "globe")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
+                }
+
+                if let diag = usageService.lastDiagnostics, !diag.isEmpty {
+                    DisclosureGroup("Chi tiết chẩn đoán") {
+                        Text(diag)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
                 }
             }
             .padding(14)

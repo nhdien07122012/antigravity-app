@@ -61,7 +61,7 @@ private final class WeakUsageScriptMessageHandler: NSObject, WKScriptMessageHand
 final class UsageProbeHostController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         view.isUserInteractionEnabled = false
     }
 
@@ -92,11 +92,17 @@ struct QuotaProbeHostView: UIViewControllerRepresentable {
 struct InteractiveUsageSheetView: UIViewControllerRepresentable {
     let targetUrl: URL
     let workspace: RemoteWorkspace?
+    let autoCloseOnCapture: Bool
+    let onCaptured: () -> Void
 
     func makeUIViewController(context: Context) -> UINavigationController {
-        let vc = InteractiveUsageWebViewController(targetUrl: targetUrl, workspace: workspace)
-        let nav = UINavigationController(rootViewController: vc)
-        return nav
+        let vc = InteractiveUsageWebViewController(
+            targetUrl: targetUrl,
+            workspace: workspace,
+            autoCloseOnCapture: autoCloseOnCapture,
+            onCaptured: onCaptured
+        )
+        return UINavigationController(rootViewController: vc)
     }
 
     func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
@@ -105,11 +111,15 @@ struct InteractiveUsageSheetView: UIViewControllerRepresentable {
 private final class InteractiveUsageWebViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     private let targetUrl: URL
     private let workspace: RemoteWorkspace?
+    private let autoCloseOnCapture: Bool
+    private let onCaptured: () -> Void
     private var webView: WKWebView!
 
-    init(targetUrl: URL, workspace: RemoteWorkspace?) {
+    init(targetUrl: URL, workspace: RemoteWorkspace?, autoCloseOnCapture: Bool, onCaptured: @escaping () -> Void) {
         self.targetUrl = targetUrl
         self.workspace = workspace
+        self.autoCloseOnCapture = autoCloseOnCapture
+        self.onCaptured = onCaptured
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -129,12 +139,20 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
             target: self,
             action: #selector(handleDismiss)
         )
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+
+        let readNowItem = UIBarButtonItem(
+            title: "Đọc Ngay",
+            style: .done,
+            target: self,
+            action: #selector(handleReadNow)
+        )
+        let reloadItem = UIBarButtonItem(
             image: UIImage(systemName: "arrow.clockwise"),
             style: .plain,
             target: self,
             action: #selector(handleReload)
         )
+        navigationItem.rightBarButtonItems = [readNowItem, reloadItem]
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -172,8 +190,12 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
         webView.reload()
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    @objc private func handleReadNow() {
         webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(true);", completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(false);", completionHandler: nil)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -185,6 +207,14 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 UsageQuotaService.shared.ingestRawPayload(body, workspace: self.workspace, source: "interactive")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                if self.autoCloseOnCapture {
+                    self.dismiss(animated: true) {
+                        self.onCaptured()
+                    }
+                } else {
+                    self.onCaptured()
+                }
             }
         }
     }
@@ -199,12 +229,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     @Published private(set) var currentSnapshot: UsageQuotaSnapshot?
     @Published private(set) var syncState: UsageSyncState = .idle
-    @Published private(set) var lastStatusNote: String?
+    @Published private(set) var lastDiagnostics: String?
 
     private var probeWebView: WKWebView?
     private var cachedSnapshots: [String: UsageQuotaSnapshot] = [:]
     private var activeFetchWorkspace: RemoteWorkspace?
+    private var activeFetchLiveUrl: URL?
     private var hasAttemptedAccountMismatchRecovery = false
+    private var didStartInitialProbeOnLoad = false
     private var timeoutTask: Task<Void, Never>?
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
 
@@ -242,37 +274,45 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
     }
 
-    func effectiveProbeUrl(for workspace: RemoteWorkspace?) -> URL {
-        let fallback = URL(string: "https://antigravity.google.com")!
-        guard let ws = workspace else { return fallback }
+    func effectiveProbeUrl(for workspace: RemoteWorkspace?, liveUrl: URL? = nil) -> URL {
+        let fallback = URL(string: "https://antigravity.google.com/")!
 
-        let baseRoot: String = {
-            if let urlObj = URL(string: ws.url),
-               let scheme = urlObj.scheme,
-               let host = urlObj.host,
-               host.lowercased().contains("antigravity.google.") {
-                return "\(scheme)://\(host)/"
+        let resolvedHostUrl: URL? = {
+            if let live = liveUrl, let host = live.host?.lowercased(), host.contains("antigravity.google.") {
+                return live
             }
-            return "https://antigravity.google.com/"
+            if let wsUrl = workspace?.url, let parsed = URL(string: wsUrl), let host = parsed.host?.lowercased(), host.contains("antigravity.google.") {
+                return parsed
+            }
+            return nil
         }()
 
-        let emailHint = (ws.isAccountExplicitlySelected == true) ? ws.accountEmail : nil
-        let effective = WorkspaceStore.shared.applySessionIndex(ws.sessionIndex, accountEmail: emailHint, to: baseRoot)
+        let scheme = resolvedHostUrl?.scheme ?? "https"
+        let host = resolvedHostUrl?.host ?? "antigravity.google.com"
+        let baseRoot = "\(scheme)://\(host)/"
+
+        // Derive most accurate session index (workspace metadata or active WebView URL /u/<N>/)
+        let liveIdx = resolvedHostUrl.flatMap { WorkspaceStore.shared.extractSessionIndex(from: $0) }
+        let wsIdx = workspace?.sessionIndex
+        let chosenIdx = (wsIdx?.isEmpty == false) ? wsIdx : liveIdx
+        let emailHint = (workspace?.isAccountExplicitlySelected == true) ? workspace?.accountEmail : nil
+
+        let effective = WorkspaceStore.shared.applySessionIndex(chosenIdx, accountEmail: emailHint, to: baseRoot)
         return URL(string: effective) ?? fallback
     }
 
     // MARK: - Public Lifecycle Triggers
-    func activeContextDidChange(workspace: RemoteWorkspace?, forceRefreshIfVisibleTab: AppTab) {
+    func activeContextDidChange(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceRefreshIfVisibleTab: AppTab) {
         let key = accountKey(for: workspace)
         currentSnapshot = cachedSnapshots[key]
         if forceRefreshIfVisibleTab == .usage {
-            onUsageTabSelected(workspace: workspace)
+            onUsageTabSelected(workspace: workspace, liveUrl: liveUrl)
         } else if currentSnapshot != nil {
             syncState = .loaded
         }
     }
 
-    func onUsageTabSelected(workspace: RemoteWorkspace?) {
+    func onUsageTabSelected(workspace: RemoteWorkspace?, liveUrl: URL? = nil) {
         let key = accountKey(for: workspace)
         let cached = cachedSnapshots[key]
         currentSnapshot = cached
@@ -289,36 +329,40 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
         }
 
-        refreshUsage(workspace: workspace, forceReload: true)
+        refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
     }
 
-    func refreshUsageAsync(workspace: RemoteWorkspace?) async {
+    func refreshUsageAsync(workspace: RemoteWorkspace?, liveUrl: URL? = nil) async {
         await withCheckedContinuation { continuation in
             refreshContinuations.append(continuation)
             if !syncState.isLoading {
-                refreshUsage(workspace: workspace, forceReload: true)
+                refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
             }
         }
     }
 
-    func refreshUsage(workspace: RemoteWorkspace?, forceReload: Bool = true) {
+    func refreshUsage(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceReload: Bool = true) {
         activeFetchWorkspace = workspace
+        activeFetchLiveUrl = liveUrl
         hasAttemptedAccountMismatchRecovery = false
+        didStartInitialProbeOnLoad = false
+
         let key = accountKey(for: workspace)
         if let cached = cachedSnapshots[key] {
             currentSnapshot = cached
         }
 
         syncState = .loading("Đang kết nối phiên Antigravity nền...")
-        lastStatusNote = nil
+        lastDiagnostics = nil
         scheduleFetchTimeout()
 
         let wv = ensureProbeWebView()
-        let url = effectiveProbeUrl(for: workspace)
+        let url = effectiveProbeUrl(for: workspace, liveUrl: liveUrl)
 
         if forceReload || wv.url == nil {
             wv.load(URLRequest(url: url))
         } else {
+            didStartInitialProbeOnLoad = true
             syncState = .loading("Đang mở bảng Usage tự động...")
             wv.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(true);", completionHandler: nil)
         }
@@ -335,16 +379,29 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private func scheduleFetchTimeout() {
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 16_000_000_000)
+            try? await Task.sleep(nanoseconds: 24_000_000_000)
             guard !Task.isCancelled, let self = self else { return }
-            if self.syncState.isLoading {
-                self.syncState = .error("Chưa tự động mở được bảng Usage (hết thời gian chờ). Bạn có thể thử lại hoặc mở bảng gốc để đồng bộ một lần.")
+            guard self.syncState.isLoading else { return }
+
+            if let wv = self.probeWebView {
+                wv.evaluateJavaScript("window.__agGetUsageDiagnostics && window.__agGetUsageDiagnostics();") { [weak self] result, _ in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.syncState.isLoading else { return }
+                        if let diag = result as? String, !diag.isEmpty {
+                            self.lastDiagnostics = diag
+                        }
+                        self.syncState = .error("Chưa tự động mở được bảng Usage. Nhấn \"Mở Bảng Usage Gốc\" để hệ thống tự đồng bộ ngay khi bạn mở Usage.")
+                        self.completePendingContinuations()
+                    }
+                }
+            } else {
+                self.syncState = .error("Chưa tự động mở được bảng Usage (hết thời gian chờ).")
                 self.completePendingContinuations()
             }
         }
     }
 
-    // MARK: - Ingest Parsed Payload (from Probe or Live Workspace Tab)
+    // MARK: - Ingest Parsed Payload (from Probe, Interactive Sheet, or Live Workspace Tab)
     func ingestRawPayload(_ body: [String: Any], workspace: RemoteWorkspace?, source: String) {
         let detectedEmail = (body["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let detectedSessionIdx = (body["sessionIndex"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -360,8 +417,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
            actualEmail.lowercased() != expectedEmail.lowercased() {
             if !hasAttemptedAccountMismatchRecovery, let wv = probeWebView {
                 hasAttemptedAccountMismatchRecovery = true
+                didStartInitialProbeOnLoad = false
                 syncState = .loading("Đang đồng bộ đúng tài khoản \(expectedEmail)...")
-                let baseContinue = WorkspaceStore.shared.cleanContinueTargetUrl(from: effectiveProbeUrl(for: ws).absoluteString)
+                let baseContinue = WorkspaceStore.shared.cleanContinueTargetUrl(from: effectiveProbeUrl(for: ws, liveUrl: activeFetchLiveUrl).absoluteString)
                 var chooser = URLComponents(string: "https://accounts.google.com/AccountChooser")
                 chooser?.queryItems = [
                     URLQueryItem(name: "continue", value: baseContinue),
@@ -441,7 +499,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         timeoutTask?.cancel()
         currentSnapshot = snapshot
         syncState = .loaded
-        lastStatusNote = nil
+        lastDiagnostics = nil
         completePendingContinuations()
     }
 
@@ -479,8 +537,20 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     // MARK: - WKNavigationDelegate & WKScriptMessageHandler
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        syncState = .loading("Đang tìm và mở mục Usage...")
-        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(true);", completionHandler: nil)
+        if let host = webView.url?.host?.lowercased(), host.contains("accounts.google.") {
+            timeoutTask?.cancel()
+            syncState = .loginRequired("Phiên Google đang yêu cầu xác nhận hoặc đăng nhập lại tài khoản.")
+            completePendingContinuations()
+            return
+        }
+
+        let shouldReset = !didStartInitialProbeOnLoad
+        didStartInitialProbeOnLoad = true
+        if shouldReset {
+            syncState = .loading("Đang tìm và mở mục Usage...")
+        }
+        let resetArg = shouldReset ? "true" : "false"
+        webView.evaluateJavaScript("window.__agRunUsageProbe && window.__agRunUsageProbe(\(resetArg));", completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -517,6 +587,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             completePendingContinuations()
         case "usageProbeFailed":
             timeoutTask?.cancel()
+            if let diag = body["diagnostics"] as? String, !diag.isEmpty {
+                lastDiagnostics = diag
+            }
             let msg = body["message"] as? String ?? "Chưa tìm thấy bảng Usage trên giao diện web."
             syncState = .error(msg)
             completePendingContinuations()
@@ -525,7 +598,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
     }
 
-    // MARK: - Automated & Passive Usage Extractor JS
+    // MARK: - Shadow-DOM-Piercing Usage Extractor & Smart Probe JS
     func buildProbeJavaScript(autoNavigate: Bool) -> String {
         let autoFlag = autoNavigate ? "true" : "false"
         return """
@@ -541,6 +614,90 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 } catch(e) {}
             }
 
+            // Traverse Light DOM + Open Shadow DOMs recursively
+            function collectElementsDeep(root, selectorList) {
+                const results = [];
+                const stack = [root || document];
+                while (stack.length > 0) {
+                    const cur = stack.pop();
+                    if (!cur) continue;
+                    if (cur.querySelectorAll) {
+                        try {
+                            const matched = cur.querySelectorAll(selectorList);
+                            for (let i = 0; i < matched.length; i++) {
+                                results.push(matched[i]);
+                            }
+                        } catch(e) {}
+                        const allChildren = cur.querySelectorAll('*');
+                        for (let i = 0; i < allChildren.length; i++) {
+                            const child = allChildren[i];
+                            if (child.shadowRoot) {
+                                stack.push(child.shadowRoot);
+                            }
+                        }
+                    }
+                }
+                return results;
+            }
+
+            function collectTextNodesDeep(root) {
+                const out = [];
+                const stack = [root || document.body || document.documentElement];
+                while (stack.length > 0) {
+                    const cur = stack.pop();
+                    if (!cur) continue;
+                    if (cur.nodeType === 3) {
+                        if (cur.nodeValue && cur.nodeValue.trim().length > 0) {
+                            out.push(cur);
+                        }
+                        continue;
+                    }
+                    if (cur.shadowRoot) {
+                        stack.push(cur.shadowRoot);
+                    }
+                    const kids = cur.childNodes;
+                    if (kids && kids.length > 0) {
+                        for (let i = kids.length - 1; i >= 0; i--) {
+                            stack.push(kids[i]);
+                        }
+                    }
+                }
+                return out;
+            }
+
+            function parentOrShadowHost(el) {
+                if (!el) return null;
+                if (el.parentElement) return el.parentElement;
+                const root = el.getRootNode ? el.getRootNode() : null;
+                return (root && root.host) ? root.host : null;
+            }
+
+            function closestDeep(el, selector) {
+                let cur = el;
+                while (cur) {
+                    if (cur.matches && cur.matches(selector)) return cur;
+                    cur = parentOrShadowHost(cur);
+                }
+                return null;
+            }
+
+            function isVisible(el) {
+                if (!el) return false;
+                let cur = el;
+                while (cur) {
+                    if (cur.nodeType === 1) {
+                        const style = window.getComputedStyle(cur);
+                        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.05) {
+                            return false;
+                        }
+                    }
+                    cur = parentOrShadowHost(cur);
+                }
+                if (!el.getBoundingClientRect) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            }
+
             function readAccount() {
                 let email = '';
                 let sessionIndex = '';
@@ -553,11 +710,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         if (raw) email = raw[1];
                     }
                     if (!email) {
-                        const og = document.querySelector('[aria-label*="@"], [data-email]');
-                        if (og) {
-                            const txt = og.getAttribute('data-email') || og.getAttribute('aria-label') || '';
+                        const els = collectElementsDeep(document, '[aria-label*="@"], [data-email]');
+                        for (let i = 0; i < els.length; i++) {
+                            const txt = els[i].getAttribute('data-email') || els[i].getAttribute('aria-label') || '';
                             const m = txt.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);
-                            if (m) email = m[0];
+                            if (m) { email = m[0]; break; }
                         }
                     }
                     const um = window.location.pathname.match(/\\/u\\/(\\d+)/) || window.location.search.match(/[?&]authuser=(\\d+)/);
@@ -570,49 +727,58 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return { email: email, sessionIndex: sessionIndex };
             }
 
-            function isVisible(el) {
-                if (!el || !el.isConnected) return false;
-                const rect = el.getBoundingClientRect();
-                if (rect.width <= 0 || rect.height <= 0) return false;
-                const style = window.getComputedStyle(el);
-                return style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0.05;
-            }
-
             function simulateTap(el) {
                 if (!el) return;
                 try {
-                    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-                    el.click();
+                    const r = el.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const common = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
+                    el.dispatchEvent(new PointerEvent('pointerdown', common));
+                    el.dispatchEvent(new MouseEvent('mousedown', common));
+                    el.dispatchEvent(new PointerEvent('pointerup', common));
+                    el.dispatchEvent(new MouseEvent('mouseup', common));
+                    if (typeof el.click === 'function') {
+                        el.click();
+                    } else {
+                        el.dispatchEvent(new MouseEvent('click', common));
+                    }
                 } catch(e) {
                     try { el.click(); } catch(_) {}
                 }
             }
 
+            function collectElementVisibleTextDeep(root) {
+                const texts = collectTextNodesDeep(root);
+                let combined = '';
+                for (let i = 0; i < texts.length; i++) {
+                    const p = texts[i].parentElement || parentOrShadowHost(texts[i]);
+                    if (p && isVisible(p)) {
+                        combined += texts[i].nodeValue.trim() + '\\n';
+                    }
+                }
+                return combined;
+            }
+
             function findUsageContainer() {
-                // 1. Prefer open dialogs / drawers / bottom sheets containing quota lines
-                const dialogs = document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog');
+                const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog');
                 for (let i = dialogs.length - 1; i >= 0; i--) {
                     const d = dialogs[i];
                     if (!isVisible(d)) continue;
-                    const txt = d.innerText || '';
-                    if (/\\d+\\s*%\\s*left/i.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude)/i.test(txt)) {
+                    const txt = d.innerText || collectElementVisibleTextDeep(d);
+                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude|limit)/i.test(txt)) {
                         return d;
                     }
                 }
 
-                // 2. Fallback: find tightest non-editor ancestor holding Usage + limit rows
-                const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, null);
+                // Walk up from visible quota text node across Light + Shadow DOM
+                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
                 let anchorEl = null;
-                let node;
-                while ((node = walker.nextNode())) {
-                    const v = (node.nodeValue || '').trim();
-                    if (!v) continue;
+                for (let i = 0; i < tNodes.length; i++) {
+                    const v = (tNodes[i].nodeValue || '').trim();
                     if (/^(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude\\s+and\\s+gpt)/i.test(v)) {
-                        const parent = node.parentElement;
-                        if (parent && isVisible(parent) && !parent.closest('textarea, [contenteditable="true"], pre, code')) {
+                        const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                        if (parent && isVisible(parent) && !closestDeep(parent, 'textarea, [contenteditable="true"], pre, code')) {
                             anchorEl = parent;
                             break;
                         }
@@ -623,30 +789,35 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 let cur = anchorEl;
                 let best = null;
                 while (cur && cur !== document.body && cur !== document.documentElement) {
-                    const txt = cur.innerText || '';
-                    if (/\\d+\\s*%\\s*left/i.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude)/i.test(txt)) {
+                    const txt = cur.innerText || collectElementVisibleTextDeep(cur);
+                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude)/i.test(txt)) {
                         best = cur;
-                        if (txt.length <= 2000 && /(usage|gemini|claude)/i.test(txt)) {
-                            const rect = cur.getBoundingClientRect();
-                            if (rect.height >= 120) {
+                        if (txt.length <= 2200) {
+                            const rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                            if (rect && rect.height >= 100) {
                                 return cur;
                             }
                         }
                     }
-                    cur = cur.parentElement;
+                    cur = parentOrShadowHost(cur);
                 }
                 return best;
             }
 
             function parseVisualLines(container) {
                 const pieces = [];
-                const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
-                let node;
-                while ((node = walker.nextNode())) {
+                const tNodes = collectTextNodesDeep(container);
+                for (let i = 0; i < tNodes.length; i++) {
+                    const node = tNodes[i];
                     const text = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
                     if (!text) continue;
-                    const parent = node.parentElement;
+                    const parent = node.parentElement || parentOrShadowHost(node);
                     if (!parent || !isVisible(parent)) continue;
+                    // Ignore hidden Material symbol font ligature icons like "chevron_left"
+                    const cls = (parent.className && typeof parent.className === 'string') ? parent.className : '';
+                    if (/material-icons|google-symbols|material-symbols/i.test(cls) && /^[a-z0-9_]+$/.test(text)) {
+                        continue;
+                    }
                     try {
                         const range = document.createRange();
                         range.selectNodeContents(node);
@@ -663,7 +834,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 }
 
                 if (pieces.length === 0) {
-                    return (container.innerText || '').split(/\\r?\\n/).map(function(s) {
+                    const rawText = container.innerText || collectElementVisibleTextDeep(container);
+                    return rawText.split(/\\r?\\n/).map(function(s) {
                         return { chunks: [s.trim()], maxFont: 14 };
                     }).filter(function(r) { return r.chunks[0].length > 0; });
                 }
@@ -725,7 +897,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    // Extract plan block info
                     if (/\\bupgrade\\s+to\\b/i.test(joined)) {
                         const filtered = [];
                         for (let c = 0; c < chunks.length; c++) {
@@ -751,7 +922,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    // Reset countdown line
                     if (/^resets?\\s+in\\b/i.test(joined)) {
                         if (lastMetric && !lastMetric.resetText) {
                             lastMetric.resetText = joined;
@@ -761,7 +931,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    // Check percentage match on row
                     const pctMatch = joined.match(/(\\d{1,3})\\s*%\\s*(?:left|remaining|còn)?/i);
                     const hasLimitWord = /\\b(?:weekly|daily|monthly|hourly|\\d+h)\\s+limit\\b|\\blimit\\b/i.test(joined);
 
@@ -783,7 +952,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
 
                     if (hasLimitWord && !pctMatch) {
-                        const grp = ensureGroup('Antigravity Quota');
+                        ensureGroup('Antigravity Quota');
                         const metric = { label: joined, percentLeft: -1, resetText: null };
                         pendingLabelMetric = metric;
                         lastMetric = metric;
@@ -797,7 +966,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    // Group title candidate (e.g. "Gemini Models", "Claude and GPT models")
                     if (!pctMatch && joined.length >= 3 && joined.length <= 48 && !/^resets?/i.test(joined)) {
                         if (pendingLabelMetric && pendingLabelMetric.percentLeft < 0) {
                             pendingLabelMetric = null;
@@ -822,87 +990,161 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 };
             }
 
-            // Detect whether < Usage header / sheet is already open (even while metrics load)
+            function findUsageButtonElement() {
+                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
+                for (let i = tNodes.length - 1; i >= 0; i--) {
+                    const v = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                    if (/^(usage|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|quota|hạn\\s*mức)$/i.test(v)) {
+                        const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                        if (!parent || !isVisible(parent)) continue;
+                        if (closestDeep(parent, 'textarea, [contenteditable="true"], pre, code, h1, h2')) continue;
+
+                        const r = parent.getBoundingClientRect();
+                        if (r.width < 10 || r.height < 8) continue;
+
+                        // Skip "< Usage" heading at top of modal
+                        const headerCheck = parentOrShadowHost(parent);
+                        if (headerCheck) {
+                            const ht = (headerCheck.innerText || '').trim();
+                            if (/^[<\\u2039\\u2190]?\\s*usage$/i.test(ht) && headerCheck.querySelector('svg, button')) {
+                                const prevBtn = headerCheck.querySelector('button');
+                                if (prevBtn && (prevBtn.innerText || '').indexOf('Usage') === -1) {
+                                    continue;
+                                }
+                            }
+                        }
+
+                        const clickable = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], [role="option"], md-list-item, md-menu-item, li, a, [tabindex], [jsaction]') || parent;
+                        if (clickable && isVisible(clickable)) {
+                            return clickable;
+                        }
+                    }
+                }
+
+                const ariaCandidates = collectElementsDeep(document, '[aria-label*="Usage" i], [title*="Usage" i], [data-testid*="usage" i]');
+                for (let i = ariaCandidates.length - 1; i >= 0; i--) {
+                    const el = ariaCandidates[i];
+                    if (isVisible(el)) return el;
+                }
+                return null;
+            }
+
             function isUsageViewHeadingVisible() {
-                const dialogs = document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog');
-                for (let i = 0; i < dialogs.length; i++) {
+                const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog');
+                for (let i = dialogs.length - 1; i >= 0; i--) {
                     const d = dialogs[i];
                     if (!isVisible(d)) continue;
-                    const t = (d.innerText || '').trim();
-                    if (/^usage\\b/i.test(t) || /\\nusage\\n/i.test(t)) {
-                        if (!/(customizations|theme|language|dark mode|sign out)/i.test(t)) {
-                            return true;
-                        }
+                    const t = (d.innerText || collectElementVisibleTextDeep(d)).trim();
+                    const firstLine = (t.split(/\\r?\\n/)[0] || '').trim().toLowerCase();
+                    if ((firstLine === 'usage' || /^<\\s*usage$/i.test(firstLine)) &&
+                        !/(customizations|theme|language|dark mode|sign out)/i.test(t)) {
+                        return true;
                     }
                 }
                 return false;
             }
 
-            function findUsageButtonElement() {
-                const candidates = document.querySelectorAll('button, [role="button"], [role="menuitem"], [role="listitem"], a, div[tabindex], span');
-                for (let i = candidates.length - 1; i >= 0; i--) {
-                    const el = candidates[i];
-                    if (!isVisible(el)) continue;
-                    const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
-                    const aria = (el.getAttribute('aria-label') || '').trim();
-                    if (/^usage(\\s|>|$)/i.test(t) || /^hạn\\s*mức$/i.test(t) || /^usage$/i.test(aria)) {
-                        const rect = el.getBoundingClientRect();
-                        if (rect.width >= 30 && rect.height >= 20 && rect.height <= 90) {
-                            return el.closest('button, [role="button"], [role="menuitem"], a, li') || el;
-                        }
-                    }
-                }
-                return null;
-            }
-
-            function findSettingsButtonCandidates() {
+            function inspectTopBarCandidates() {
                 const scored = [];
                 const seen = new Set();
-                const all = document.querySelectorAll('button, [role="button"], a');
+                const vw = window.innerWidth || 390;
+                const all = collectElementsDeep(document, 'button, [role="button"], md-icon-button, md-filled-tonal-icon-button, [tabindex="0"], [jsaction], [aria-label], [title]');
 
-                for (let i = 0; i < all.length; i++) {
-                    const el = all[i];
-                    if (!isVisible(el) || seen.has(el)) continue;
+                function addHeaderCandidate(el) {
+                    if (!el || !isVisible(el) || seen.has(el)) return;
                     seen.add(el);
 
-                    if (el.closest && el.closest('.boqOnegoogleliteOgbOneGoogleBar, #gb')) continue;
+                    if (el.tagName && el.tagName.toLowerCase() === 'a') {
+                        const href = (el.getAttribute('href') || '').trim();
+                        if (href && href !== '#' && !href.startsWith('javascript:')) return;
+                    }
+                    if (closestDeep(el, '.boqOnegoogleliteOgbOneGoogleBar, #gb')) return;
+                    if (el.querySelector && el.querySelector('img')) return;
 
                     const rect = el.getBoundingClientRect();
-                    if (rect.top < 0 || rect.top > 150) continue;
+                    if (rect.top < 0 || rect.top > 150) return;
+                    if (rect.width < 18 || rect.width > 72 || rect.height < 18 || rect.height > 72) return;
 
                     const aria = (el.getAttribute('aria-label') || '').trim();
                     const title = (el.getAttribute('title') || el.getAttribute('data-tooltip') || '').trim();
                     const testId = (el.getAttribute('data-testid') || '').trim();
                     const inner = (el.innerText || '').trim().toLowerCase();
-                    const svgTitleEl = el.querySelector('svg title');
+                    const svgTitleEl = el.querySelector ? el.querySelector('svg title') : null;
                     const svgTitle = svgTitleEl ? (svgTitleEl.textContent || '') : '';
                     const combined = (aria + ' ' + title + ' ' + testId + ' ' + svgTitle + ' ' + inner).toLowerCase();
 
-                    if (/search|tìm|refresh|reload|tải lại|feedback|phản hồi|back|close|đóng|sign\\s*out|google\\s*account/i.test(combined)) {
-                        continue;
+                    if (/^(setting|settings|tune|cài đặt|preferences|usage|hạn mức)/i.test(combined) ||
+                        /setting|cài đặt|preferences|usage/i.test(combined)) {
+                        scored.push({ el: el, score: 500, left: rect.left, label: combined || 'settings-labeled' });
+                        return;
                     }
 
-                    if (/setting|cài đặt|preferences|quota|usage/i.test(combined)) {
-                        scored.push({ el: el, score: 100, left: rect.left });
-                        continue;
+                    if (rect.left < 88) return;
+                    if (rect.right > vw - 42) return;
+
+                    if (/search|tìm|refresh|reload|tải lại|feedback|phản hồi|report|back|close|đóng|sign\\s*out|google\\s*account|new|add|pin|more/i.test(combined)) {
+                        return;
                     }
 
-                    if (rect.width >= 20 && rect.width <= 64 && rect.height >= 20 && rect.height <= 64 && el.querySelector('svg')) {
-                        const pathCount = el.querySelectorAll('svg path, svg circle').length;
-                        const svgHtml = (el.querySelector('svg').innerHTML || '');
-                        const looksGear = pathCount >= 2 && svgHtml.length >= 100;
-                        scored.push({ el: el, score: looksGear ? 40 : 10, left: rect.left });
+                    const svg = el.querySelector ? el.querySelector('svg') : (el.shadowRoot ? el.shadowRoot.querySelector('svg') : null);
+                    if (svg) {
+                        const pathEls = svg.querySelectorAll('path');
+                        const circleEls = svg.querySelectorAll('circle');
+                        const totalD = Array.from(pathEls).map(function(p) { return p.getAttribute('d') || ''; }).join('');
+                        const looksLikeSearch = (circleEls.length === 1 && pathEls.length === 1 && totalD.length < 40);
+                        const looksLikeGear = !looksLikeSearch && (totalD.length >= 90 || (circleEls.length >= 1 && totalD.length >= 60));
+                        scored.push({
+                            el: el,
+                            score: looksLikeGear ? 120 : (looksLikeSearch ? 5 : 40),
+                            left: rect.left,
+                            label: (aria || title || testId || inner || 'svg-' + pathEls.length + 'p-' + circleEls.length + 'c-len' + totalD.length)
+                        });
                     }
                 }
 
-                // Order: explicit match first, then gear-like SVGs in left-to-right header positions near search/reload
+                for (let i = 0; i < all.length; i++) {
+                    addHeaderCandidate(all[i]);
+                }
+
+                // Fallback: catch React <div style="cursor:pointer"><svg/></div> without button/role
+                if (scored.length === 0) {
+                    const svgs = collectElementsDeep(document, 'svg');
+                    for (let i = 0; i < svgs.length; i++) {
+                        const s = svgs[i];
+                        const sr = s.getBoundingClientRect ? s.getBoundingClientRect() : null;
+                        if (!sr || sr.top < 0 || sr.top > 150 || sr.left < 88 || sr.width > 44) continue;
+                        const host = parentOrShadowHost(s);
+                        if (host) addHeaderCandidate(host);
+                    }
+                }
+
+                // Order: highest score first, then middle toolbar icon (prefer index 1 over Search at index 0)
                 scored.sort(function(a, b) {
                     if (b.score !== a.score) return b.score - a.score;
                     return a.left - b.left;
                 });
 
-                return scored.map(function(s) { return s.el; });
+                return scored;
             }
+
+            function collectDiagnosticsString() {
+                try {
+                    const topBtns = inspectTopBarCandidates().slice(0, 6).map(function(c) {
+                        return c.label + '@x' + Math.round(c.left);
+                    });
+                    const acct = readAccount();
+                    const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog').filter(isVisible);
+                    const dlgText = dialogs.map(function(d) {
+                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 120);
+                    }).join(' | ');
+                    const bodyTxt = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 140);
+                    return 'URL=' + location.href.slice(0, 80) + ' | email=' + (acct.email || '-') + ' | btns=[' + topBtns.join(',') + '] | dlgs=[' + dlgText + '] | body=' + bodyTxt;
+                } catch(e) {
+                    return 'diag-err';
+                }
+            }
+
+            window.__agGetUsageDiagnostics = collectDiagnosticsString;
 
             let probeActive = false;
             let probeTimer = null;
@@ -910,6 +1152,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
             let lastEmittedHash = '';
+            let lastNavUrl = location.href;
 
             function emitIfSnapshotReady(force) {
                 const snap = extractUsageSnapshot();
@@ -939,6 +1182,10 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             function probeTick() {
                 if (!probeActive) return;
 
+                if (location.href !== lastNavUrl) {
+                    lastNavUrl = location.href;
+                }
+
                 const host = (window.location.hostname || '').toLowerCase();
                 if (host.indexOf('accounts.google.') !== -1) {
                     postMsg({ action: 'usageLoginRequired' });
@@ -952,12 +1199,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
                 const now = Date.now();
 
-                // Wait patiently while Usage page is hydrating after tapping Usage row
                 if (clickedUsageAt > 0 && (now - clickedUsageAt) < 4200) {
                     return;
                 }
 
-                // Step A: Look for visible Usage button inside open Settings sheet BEFORE heading check
+                // Step A: Look for visible Usage menu item first
                 const usageBtn = findUsageButtonElement();
                 if (usageBtn) {
                     clickedUsageAt = now;
@@ -971,38 +1217,36 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                // Step B: If we recently tapped a Settings candidate, allow sheet animation 1300ms
-                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1300) {
+                // Step B: Wait 1100ms after tapping Settings candidate for bottom sheet animation
+                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1100) {
                     return;
                 }
 
-                // Wait until Antigravity shell has rendered buttons
-                const candidates = findSettingsButtonCandidates();
+                const candidates = inspectTopBarCandidates();
                 if (candidates.length === 0) {
                     return;
                 }
 
                 if (clickedSettingsAt > 0) {
-                    // Previous candidate did not open Usage menu; dismiss popover and advance
+                    // Close non-Usage dialog/popover cleanly before trying next header icon
                     try {
-                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
                     } catch(e) {}
                 }
 
-                // Heuristic order adjustment: on Antigravity header bar, button index 0 is often Search, index 1 is Gear Settings
-                const ordered = candidates.slice();
-                if (ordered.length >= 2 && !(ordered[0].getAttribute('aria-label') || '').toLowerCase().includes('setting')) {
-                    const preferred = ordered[1];
-                    ordered.splice(1, 1);
-                    ordered.unshift(preferred);
-                }
-
-                if (triedCandidateIndex < ordered.length && triedCandidateIndex < 4) {
-                    const btn = ordered[triedCandidateIndex];
+                if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6) {
+                    const picked = candidates[triedCandidateIndex];
                     triedCandidateIndex++;
                     clickedSettingsAt = now;
                     postMsg({ action: 'usageProgress', message: 'Đang mở cài đặt tài khoản...' });
-                    simulateTap(btn);
+                    simulateTap(picked.el);
+                } else {
+                    postMsg({
+                        action: 'usageProbeFailed',
+                        message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Bảng Usage Gốc" để đồng bộ trực tiếp.',
+                        diagnostics: collectDiagnosticsString()
+                    });
+                    stopProbe();
                 }
             }
 
@@ -1016,19 +1260,18 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 if (!emitIfSnapshotReady(true)) {
                     probeActive = true;
                     if (probeTimer) clearInterval(probeTimer);
-                    probeTimer = setInterval(probeTick, 420);
+                    probeTimer = setInterval(probeTick, 380);
                     probeTick();
                 }
             };
 
-            // Passive observer (captures Usage immediately whenever dialog updates or opens manually)
             let passiveDebounce = null;
             const obs = new MutationObserver(function() {
                 if (passiveDebounce) return;
                 passiveDebounce = setTimeout(function() {
                     passiveDebounce = null;
                     emitIfSnapshotReady(false);
-                }, 280);
+                }, 260);
             });
             if (document.body) {
                 obs.observe(document.body, { childList: true, characterData: true, subtree: true });
