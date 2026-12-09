@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.3] - Build 40 - 2026-12-09
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `0de8971`
+- **GitHub Actions Run:** `#48317990013` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để bước điều hướng bên trong bảng `Settings` của Antigravity (`antigravity.static.usercontent.goog/web/2.39.0/`): tự động cuộn hộp thoại `Settings`, mở rộng nhận diện từ khóa & khám phá tuần tự các mục con (`Usage` ẩn dưới màn hình, `Models`, tài khoản/gói dịch vụ ở cuối danh sách `Settings`) kèm tự học đường dẫn từ `Mở Usage Gốc` và ưu tiên hiển thị dữ liệu hạn mức đã lưu ở đầu màn hình.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -17,7 +17,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.3 (Build 40)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert 0de8971 --no-edit
   ```
 
 ---
