@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.1.0] - Build 36 - 2026-12-09
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `2528e9c`
+- **GitHub Actions Run:** `#48285025704` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
 - **Mục tiêu thay đổi tóm tắt:** Thiết kế lại toàn bộ giao diện native iOS theo chuẩn **Apple iOS 26+ Native SwiftUI Liquid Glass** (native `TabView`, `NavigationStack`, `.toolbar`, tái cấu trúc module SwiftUI, bộ 3 App Icon Light/Dark/Tinted), đồng thời bảo toàn 100% tính năng cốt lõi (`Keep-Alive WKWebView`, Back + lịch sử, Home, Reload, thông báo hoàn thành dự án v2, đồng bộ nền Auto-Sync, lưu bền vững chuyển đổi đa tài khoản Gmail, quét mã QR, trình tải về Safari & chia sẻ `.ipa`).
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Theme/LiquidGlassStyle.swift`: Tầng helper Liquid Glass tương thích `iOS 26+` (`#if compiler(>=6.2)` + `#available(iOS 26.0, *)` dùng `GlassEffectContainer`, `.glassEffect`, `.buttonStyle(.glass / .glassProminent)`, `.tabBarMinimizeBehavior`) và fallback an toàn `.ultraThinMaterial` cho `iOS 18–25`; thêm `FlatScrollCardStyle` tuân thủ quy tắc chống lồng kính (No Nested Glass).
@@ -20,7 +20,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`: Cập nhật lên `v1.1.0 (Build 36)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert 2528e9c --no-edit
   ```
 
 ---
