@@ -10,6 +10,15 @@
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
+		A60000011FED79650016851F /* LiquidGlassStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001011FED79650016851F /* LiquidGlassStyle.swift */; };
+		A60000021FED79650016851F /* WorkspaceModelsAndStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001021FED79650016851F /* WorkspaceModelsAndStore.swift */; };
+		A60000031FED79650016851F /* WorkspaceWebCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001031FED79650016851F /* WorkspaceWebCoordinator.swift */; };
+		A60000041FED79650016851F /* QRScannerRepresentable.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001041FED79650016851F /* QRScannerRepresentable.swift */; };
+		A60000051FED79650016851F /* WorkspaceTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001051FED79650016851F /* WorkspaceTabView.swift */; };
+		A60000061FED79650016851F /* ProjectsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001061FED79650016851F /* ProjectsTabView.swift */; };
+		A60000071FED79650016851F /* DownloadsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001071FED79650016851F /* DownloadsTabView.swift */; };
+		A60000081FED79650016851F /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001081FED79650016851F /* SettingsTabView.swift */; };
+		A60000091FED79650016851F /* LiquidGlassRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60001091FED79650016851F /* LiquidGlassRootView.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -22,6 +31,15 @@
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		A60001011FED79650016851F /* LiquidGlassStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassStyle.swift; sourceTree = "<group>"; };
+		A60001021FED79650016851F /* WorkspaceModelsAndStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModelsAndStore.swift; sourceTree = "<group>"; };
+		A60001031FED79650016851F /* WorkspaceWebCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWebCoordinator.swift; sourceTree = "<group>"; };
+		A60001041FED79650016851F /* QRScannerRepresentable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerRepresentable.swift; sourceTree = "<group>"; };
+		A60001051FED79650016851F /* WorkspaceTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceTabView.swift; sourceTree = "<group>"; };
+		A60001061FED79650016851F /* ProjectsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsTabView.swift; sourceTree = "<group>"; };
+		A60001071FED79650016851F /* DownloadsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadsTabView.swift; sourceTree = "<group>"; };
+		A60001081FED79650016851F /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabView.swift; sourceTree = "<group>"; };
+		A60001091FED79650016851F /* LiquidGlassRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassRootView.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -75,6 +93,7 @@
 			children = (
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
+				A60002001FED79650016851F /* Sources */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -83,6 +102,46 @@
 				50B271D01FEDC1A000F3C39B /* public */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		A60002001FED79650016851F /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A60002011FED79650016851F /* Theme */,
+				A60002021FED79650016851F /* Core */,
+				A60002031FED79650016851F /* Views */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		A60002011FED79650016851F /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				A60001011FED79650016851F /* LiquidGlassStyle.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		A60002021FED79650016851F /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				A60001021FED79650016851F /* WorkspaceModelsAndStore.swift */,
+				A60001031FED79650016851F /* WorkspaceWebCoordinator.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		A60002031FED79650016851F /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A60001041FED79650016851F /* QRScannerRepresentable.swift */,
+				A60001051FED79650016851F /* WorkspaceTabView.swift */,
+				A60001061FED79650016851F /* ProjectsTabView.swift */,
+				A60001071FED79650016851F /* DownloadsTabView.swift */,
+				A60001081FED79650016851F /* SettingsTabView.swift */,
+				A60001091FED79650016851F /* LiquidGlassRootView.swift */,
+			);
+			path = Views;
 			sourceTree = "<group>";
 		};
 		7F8756D8B27F46E3366F6CEA /* Pods */ = {
@@ -210,6 +269,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				A60000011FED79650016851F /* LiquidGlassStyle.swift in Sources */,
+				A60000021FED79650016851F /* WorkspaceModelsAndStore.swift in Sources */,
+				A60000031FED79650016851F /* WorkspaceWebCoordinator.swift in Sources */,
+				A60000041FED79650016851F /* QRScannerRepresentable.swift in Sources */,
+				A60000051FED79650016851F /* WorkspaceTabView.swift in Sources */,
+				A60000061FED79650016851F /* ProjectsTabView.swift in Sources */,
+				A60000071FED79650016851F /* DownloadsTabView.swift in Sources */,
+				A60000081FED79650016851F /* SettingsTabView.swift in Sources */,
+				A60000091FED79650016851F /* LiquidGlassRootView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -283,7 +351,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 13.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -334,7 +402,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 13.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Owholemodule";
@@ -348,16 +416,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 36;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 13.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.antigravity.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.10;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -368,15 +436,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 36;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 13.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.antigravity.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 5.10;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;

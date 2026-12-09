@@ -4,6 +4,27 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.1.0] - Build 36 - 2026-12-09
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Thiết kế lại toàn bộ giao diện native iOS theo chuẩn **Apple iOS 26+ Native SwiftUI Liquid Glass** (native `TabView`, `NavigationStack`, `.toolbar`, tái cấu trúc module SwiftUI, bộ 3 App Icon Light/Dark/Tinted), đồng thời bảo toàn 100% tính năng cốt lõi (`Keep-Alive WKWebView`, Back + lịch sử, Home, Reload, thông báo hoàn thành dự án v2, đồng bộ nền Auto-Sync, lưu bền vững chuyển đổi đa tài khoản Gmail, quét mã QR, trình tải về Safari & chia sẻ `.ipa`).
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Theme/LiquidGlassStyle.swift`: Tầng helper Liquid Glass tương thích `iOS 26+` (`#if compiler(>=6.2)` + `#available(iOS 26.0, *)` dùng `GlassEffectContainer`, `.glassEffect`, `.buttonStyle(.glass / .glassProminent)`, `.tabBarMinimizeBehavior`) và fallback an toàn `.ultraThinMaterial` cho `iOS 18–25`; thêm `FlatScrollCardStyle` tuân thủ quy tắc chống lồng kính (No Nested Glass).
+  - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Tách `AppTab` (4 tab gốc: `Không Gian`, `Dự Án`, `Tải Về`, `Cài Đặt`), `RemoteWorkspace`, `WorkspaceStore`, `DownloadItem`, và `DownloadManager` (`ObservableObject`).
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`: Xây dựng `KeepAliveContainerViewController`, `KeepAliveWebContainerView` và `WorkspaceEngine` kế thừa 100% engine WKWebView zero-reload, watcher phát hiện hoàn thành hội thoại v2, theo dõi tài khoản Google (`WIZ_global_data.oPEP7c`, `/u/<N>/`, `readActiveAccountState()`, `AccountChooser` recovery, `flushWebViewPersistence()`), Auto-Sync nền, và phát hiện tải tệp/lỗi 403.
+  - `ios/App/App/Sources/Views/{LiquidGlassRootView,WorkspaceTabView,ProjectsTabView,DownloadsTabView,SettingsTabView,QRScannerRepresentable}.swift`: Triển khai giao diện SwiftUI gốc với `TabView(selection:)` + `Tab(...)` hỗ trợ thấu kính khúc xạ quang học iOS 26+, `NavigationStack` + `.toolbar` chuẩn Apple (`.topBarLeading`, `Menu` `.topBarTrailing`, `.confirmationAction`), chế độ toàn màn hình có nút khôi phục nổi, `ScrollView` cuộn xuyên sau thanh tab dùng thẻ phẳng `.flatScrollCard()`, 100% SF Symbols và 0 emoji.
+  - `ios/App/App/AppDelegate.swift`: Rút gọn làm điểm khởi chạy `UIHostingController(rootView: LiquidGlassRootView(...))` và chuyển tiếp vòng đời nền/foreground/thông báo tới `WorkspaceEngine`.
+  - `ios/App/App/Assets.xcassets/AppIcon.appiconset/`: Cập nhật đủ 3 biến thể `1024x1024` (`AppIcon-Light.png` RGB, `AppIcon-Dark.png` RGBA trong suốt, `AppIcon-Tinted.png` RGBA đơn sắc) và `Contents.json`.
+  - `ios/App/App.xcodeproj/project.pbxproj` & `ios/App/Podfile`: Đăng ký 9 tệp Swift mới trong target `App`, nâng `IPHONEOS_DEPLOYMENT_TARGET = 18.0`, `SWIFT_VERSION = 5.10`, `MARKETING_VERSION = 1.1.0`, `CURRENT_PROJECT_VERSION = 36`.
+  - `.github/workflows/build-ipa.yml`: Tự động chọn `Xcode_26*.app` trên `macos-15`, in `xcodebuild -version` + `xcrun --show-sdk-version --sdk iphoneos`, cập nhật mô tả bản dựng `v1.1.0` không emoji.
+  - `src/version.ts`: Cập nhật lên `v1.1.0 (Build 36)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.0.0] - Build 35 - 2026-12-01
 - **Commit:** `df6d81c`
 - **GitHub Actions Run:** `#46578089174` (success)
