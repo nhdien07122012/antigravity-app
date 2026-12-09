@@ -101,6 +101,12 @@ struct WorkspaceTabView: View {
                             }
 
                             Button {
+                                engine.selectedTab = .usage
+                            } label: {
+                                Label("Hạn Mức Tài Khoản", systemImage: "speedometer")
+                            }
+
+                            Button {
                                 engine.openDownloadsTab()
                             } label: {
                                 Label("Trình Quản Lý Tải Về", systemImage: "arrow.down.circle")

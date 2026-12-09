@@ -6,6 +6,13 @@ struct LiquidGlassRootView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
+            // Keep background Usage probe WebView alive inside active Window across all tabs
+            QuotaProbeHostView(controller: UsageQuotaService.shared.probeHostController)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
             TabView(selection: $engine.selectedTab) {
                 Tab(AppTab.workspace.title, systemImage: AppTab.workspace.symbolName, value: AppTab.workspace) {
                     WorkspaceTabView(engine: engine)
@@ -13,6 +20,10 @@ struct LiquidGlassRootView: View {
 
                 Tab(AppTab.projects.title, systemImage: AppTab.projects.symbolName, value: AppTab.projects) {
                     ProjectsTabView(engine: engine)
+                }
+
+                Tab(AppTab.usage.title, systemImage: AppTab.usage.symbolName, value: AppTab.usage) {
+                    UsageTabView(engine: engine)
                 }
 
                 Tab(AppTab.downloads.title, systemImage: AppTab.downloads.symbolName, value: AppTab.downloads) {
@@ -25,6 +36,11 @@ struct LiquidGlassRootView: View {
                 }
             }
             .liquidGlassTabBarMinimize(engine.tabBarAutoMinimize)
+            .onChange(of: engine.selectedTab) { _, newTab in
+                if newTab == .usage {
+                    UsageQuotaService.shared.onUsageTabSelected(workspace: engine.activeWorkspace)
+                }
+            }
 
             if let toast = engine.activeToast {
                 toastOverlay(toast)

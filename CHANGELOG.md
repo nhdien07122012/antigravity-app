@@ -4,6 +4,24 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.0] - Build 37 - 2026-12-09
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Bổ sung tab **Hạn Mức** (`UsageTabView`) nằm ngay cạnh tab `Dự Án` (tổng 5 tab chuẩn Apple iOS 26+ Liquid Glass `TabView`), tự động theo dõi và hiển thị trực quan hạn mức sử dụng tài khoản Antigravity (`Gemini Models`, `Claude and GPT models`, giới hạn tuần `Weekly limit`, giới hạn `5h limit`, thời gian đặt lại `Resets in ...`, gói dịch vụ `Google AI Pro` / nâng cấp `AI Ultra`) mà không cần mở thủ công trong WebView.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Bổ sung `AppTab.usage` (`"Hạn Mức"`, SF Symbol `speedometer`) ngay sau `.projects`.
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`: Xây dựng `UsageQuotaSnapshot`, `UsageModelGroup`, `UsageLimitMetric`, `UsageProbeHostController` (`QuotaProbeHostView` nhúng nền trên key window), `InteractiveUsageSheetView` và `UsageQuotaService` dùng `WKWebView` nền chia sẻ `WKWebsiteDataStore.default()` với tài khoản `/u/<N>/` hiện hành, tự động mở `Settings -> Usage`, phân tích DOM theo tọa độ hiển thị (`TreeWalker` + `Range.getBoundingClientRect()`) và lưu cache theo từng Gmail.
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`: Bổ sung script thụ động `antigravityUsage` vào các tab workspace để bắt dữ liệu khi người dùng xem `Usage` trực tiếp trên web và đồng bộ context tài khoản/dự án sang `UsageQuotaService`.
+  - `ios/App/App/Sources/Views/UsageTabView.swift`: Triển khai màn hình SwiftUI Liquid Glass (`NavigationStack`, `.toolbar`, `.refreshable`, vòng tiến độ `RingGaugeView`, `.flatScrollCard()`, 100% SF Symbols, 0 emoji).
+  - `ios/App/App/Sources/Views/LiquidGlassRootView.swift` & `WorkspaceTabView.swift`: Gắn `QuotaProbeHostView` dưới nền `TabView`, thêm tab `.usage`, tự đồng bộ khi chạm tab, và thêm phím tắt ở menu tiện ích.
+  - `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`, `src/version.ts`: Đăng ký `UsageQuotaService.swift` + `UsageTabView.swift` vào target `App`, nâng lên `v1.2.0 (Build 37)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.1.0] - Build 36 - 2026-12-09
 - **Commit:** `2528e9c`
 - **GitHub Actions Run:** `#48285025704` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)

@@ -5,6 +5,7 @@ import UIKit
 enum AppTab: String, CaseIterable, Identifiable {
     case workspace
     case projects
+    case usage
     case downloads
     case settings
 
@@ -14,6 +15,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .workspace: return "Không Gian"
         case .projects: return "Dự Án"
+        case .usage: return "Hạn Mức"
         case .downloads: return "Tải Về"
         case .settings: return "Cài Đặt"
         }
@@ -23,6 +25,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .workspace: return "sparkles"
         case .projects: return "square.grid.2x2"
+        case .usage: return "speedometer"
         case .downloads: return "arrow.down.circle"
         case .settings: return "gearshape"
         }

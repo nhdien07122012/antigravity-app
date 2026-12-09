@@ -85,7 +85,7 @@ jobs:
           body: |
             ## Tải Trực Tiếp File IPA Antigravity Mobile
             - **Mục đích:** Cài đặt trực tiếp lên iPhone thông qua AltStore, SideStore, TrollStore, hoặc Sideloadly.
-            - **Bản dựng:** `v1.1.0`
+            - **Bản dựng:** `v1.2.0`
             - **Giao diện:** Apple iOS 26+ Native SwiftUI Liquid Glass
             - **Cách cài:** Bấm tải file `AntigravityMobile.ipa` bên dưới, mở bằng AltStore hoặc chia sẻ sang SideStore/TrollStore trên iPhone.
           files: ios/App/build/AntigravityMobile.ipa

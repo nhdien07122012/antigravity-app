@@ -197,6 +197,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         let proxy = WeakScriptMessageHandler(delegate: self)
         self.scriptHandlerProxy = proxy
         config.userContentController.add(proxy, name: "antigravityNative")
+        config.userContentController.add(proxy, name: "antigravityUsage")
 
         let watcherScriptSource = """
         (function() {
@@ -668,6 +669,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         let popupUserScript = WKUserScript(source: popupScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(popupUserScript)
 
+        let passiveUsageScript = WKUserScript(
+            source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: false),
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(passiveUsageScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
         webView.allowsBackForwardNavigationGestures = true
@@ -703,6 +711,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         syncNavigationState()
         suppressNotifications(for: 3.5)
         dispatchWakeupEventsToActiveWebView()
+        UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, forceRefreshIfVisibleTab: selectedTab)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -1216,6 +1225,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             )
             print("[Account] Persisted switched Gmail: \(cleanEmail) (sessionIndex=\(targetIdx))")
             flushWebViewPersistence()
+            UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, forceRefreshIfVisibleTab: selectedTab)
         }
     }
 
@@ -1303,6 +1313,15 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     // MARK: - WKScriptMessageHandler
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "antigravityUsage" {
+            if let body = message.body as? [String: Any],
+               let action = body["action"] as? String,
+               action == "usageSnapshotDetected" {
+                let matchedWs = workspaces.first { webViews[$0.id] == message.webView } ?? activeWorkspace
+                UsageQuotaService.shared.ingestRawPayload(body, workspace: matchedWs, source: "live-tab")
+            }
+            return
+        }
         guard message.name == "antigravityNative" else { return }
 
         if let body = message.body as? [String: Any], let action = body["action"] as? String {
