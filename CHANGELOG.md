@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.0] - Build 37 - 2026-12-09
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `f16ac7e`
+- **GitHub Actions Run:** `#48304558660` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
 - **Mục tiêu thay đổi tóm tắt:** Bổ sung tab **Hạn Mức** (`UsageTabView`) nằm ngay cạnh tab `Dự Án` (tổng 5 tab chuẩn Apple iOS 26+ Liquid Glass `TabView`), tự động theo dõi và hiển thị trực quan hạn mức sử dụng tài khoản Antigravity (`Gemini Models`, `Claude and GPT models`, giới hạn tuần `Weekly limit`, giới hạn `5h limit`, thời gian đặt lại `Resets in ...`, gói dịch vụ `Google AI Pro` / nâng cấp `AI Ultra`) mà không cần mở thủ công trong WebView.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Bổ sung `AppTab.usage` (`"Hạn Mức"`, SF Symbol `speedometer`) ngay sau `.projects`.
@@ -17,7 +17,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`, `src/version.ts`: Đăng ký `UsageQuotaService.swift` + `UsageTabView.swift` vào target `App`, nâng lên `v1.2.0 (Build 37)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert f16ac7e --no-edit
   ```
 
 ---
