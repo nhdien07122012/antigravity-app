@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.2] - Build 39 - 2026-12-09
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `1581088`
+- **GitHub Actions Run:** `#48310672199` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để tình trạng `probeWebView` chỉ dừng ở vỏ HTML `"Skip to main content feedback"` (`btns=[]`): thêm cơ chế chống đóng băng hiển thị/tiết lưu `requestAnimationFrame` ở thời điểm `.atDocumentStart`, bật quét đa khung (`forMainFrameOnly: false`) xuyên cả `<iframe>` lẫn Shadow DOM trên cả 3 lớp (`probeWebView`, `InteractiveUsageWebViewController`, và tab `Không Gian`), bỏ lớp chắn opaque chặn compositing ở `LiquidGlassRootView`, và thu thập chẩn đoán đầy đủ từ mọi iframe.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -18,7 +18,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng lên `v1.2.2 (Build 39)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert 1581088 --no-edit
   ```
 
 ---
