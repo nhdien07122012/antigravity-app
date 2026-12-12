@@ -108,6 +108,38 @@ struct SettingsTabView: View {
 
                 Divider().padding(.leading, 56)
 
+                HStack(spacing: 12) {
+                    let isDenied = (engine.notificationAuthStatus == .denied)
+                    Image(systemName: isDenied ? "bell.slash.fill" : "checkmark.shield.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isDenied ? .orange : .green)
+                        .frame(width: 34, height: 34)
+                        .background((isDenied ? Color.orange : Color.green).opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isDenied ? "Quyền Thông Báo iOS Đang Tắt" : "Quyền Thông Báo iOS Đã Sẵn Sàng")
+                            .font(.subheadline.weight(.semibold))
+                        Text(isDenied
+                             ? "Bấm Mở Cài Đặt để cho phép iPhone hiện biểu ngữ khi thoát ra ngoài."
+                             : "Hoạt động khi mở app, thu nhỏ ra màn hình chính hoặc khóa máy (không vuốt tắt hẳn app).")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if isDenied, let settingsUrl = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Mở Cài Đặt") {
+                            UIApplication.shared.open(settingsUrl)
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                Divider().padding(.leading, 56)
+
                 settingsActionRow(
                     title: "Thử Nghiệm Chuông & Biểu Ngữ Ngay",
                     subtitle: "Kiểm tra thông báo nổi theo tên dự án hiện tại",

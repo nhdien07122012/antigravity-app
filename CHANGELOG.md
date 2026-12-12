@@ -4,6 +4,25 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.4] - Build 41 - 2026-12-12
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để hệ thống thông báo hoàn thành hội thoại trên iOS (bao gồm cả thông báo trình duyệt `window.Notification` / `ServiceWorkerRegistration.showNotification` khi thu nhỏ app/khóa màn hình): nạp bridge Notification ngay từ `.atDocumentStart` trên tất cả khung (`forMainFrameOnly: false` xuyên vào iframe `antigravity.static.usercontent.goog`), bật theo dõi DOM xuyên Shadow DOM đa khung, tích hợp `BGAppRefreshTask` (`UIBackgroundModes: fetch`) và giữ nguyên phiên không reload xóa trạng thái khi quay lại app từ đa nhiệm.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
+    - Thêm `earlyNotificationScript` tại `.atDocumentStart` (`forMainFrameOnly: false`) để Antigravity nhận diện `Notification.permission === 'granted'` từ lúc khởi tạo ở mọi iframe và chuyển tiếp trực tiếp `new Notification(...)` lẫn `ServiceWorkerRegistration.prototype.showNotification` sang `UNUserNotificationCenter` (`webNotification`, không bị khóa bởi bộ đếm ổn định 5s lúc mở app).
+    - Chuyển `watcherUserScript` sang `forMainFrameOnly: false` kèm `collectDeep` xuyên Shadow DOM, phát hiện trạng thái `conversationBusyChanged`, rút gọn ngưỡng xác nhận hoàn thành nền (`IDLE_CONFIRM_MS = 1800ms`) và phát sóng `__agBroadcastWatcherCommand` xuống các iframe.
+    - Nâng cấp vòng đời nền: quét chủ động mỗi 2s trong cửa sổ `beginBackgroundTask`, đăng ký/xử lý `BGAppRefreshTask` (`com.antigravity.mobile.refresh`), tránh reload xóa trạng thái hội thoại vừa xong khi có tab đang chạy ngầm trong `handleAppWillEnterForeground`, và điều hướng đúng tab dự án khi chạm thông báo (`userInfo["workspaceId"]`).
+  - `ios/App/App/Info.plist` & `ios/App/App/AppDelegate.swift`: Khai báo `UIBackgroundModes: ["fetch"]` + `BGTaskSchedulerPermittedIdentifiers` và đăng ký `BGTaskScheduler` + mở đúng workspace khi chạm thông báo.
+  - `ios/App/App/Sources/Views/SettingsTabView.swift`: Hiển thị trạng thái quyền thông báo hệ thống iOS thực tế (kèm nút mở nhanh Cài đặt iPhone nếu bị tắt) và ghi chú cơ chế chạy nền iOS.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.4 (Build 41)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.3] - Build 40 - 2026-12-09
 - **Commit:** `0de8971`
 - **GitHub Actions Run:** `#48317990013` (success — Xcode 26.3 / `iphoneos26.2` SDK, `MinimumOSVersion = 18.0`)

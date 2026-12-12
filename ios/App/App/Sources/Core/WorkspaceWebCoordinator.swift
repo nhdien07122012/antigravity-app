@@ -4,6 +4,7 @@ import UIKit
 @preconcurrency import WebKit
 import AudioToolbox
 import UserNotifications
+@preconcurrency import BackgroundTasks
 
 // MARK: - Weak WKScriptMessageHandler Proxy
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
@@ -70,6 +71,7 @@ struct PendingDownloadPrompt: Identifiable, Equatable {
 @MainActor
 final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     static let shared = WorkspaceEngine()
+    static let bgRefreshIdentifier = "com.antigravity.mobile.refresh"
 
     let containerViewController = KeepAliveContainerViewController()
 
@@ -85,6 +87,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     @Published var currentZoom: CGFloat = 1.0
     @Published var notificationsEnabled: Bool
+    @Published var notificationAuthStatus: UNAuthorizationStatus = .authorized
     @Published var autoSyncEnabled: Bool
     @Published var tabBarAutoMinimize: Bool
 
@@ -99,7 +102,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     // Background Keep-Alive & Auto-Sync
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var bgPollTask: Task<Void, Never>?
     private var lastBackgroundDate = Date()
+    private var busyWorkspaceIds: Set<String> = []
 
     // Notification Anti-False-Positive Guard & Cooldown
     private var suppressNotificationUntil = Date().addingTimeInterval(6.5)
@@ -151,6 +156,16 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
         super.init()
         loadWorkspaces()
+        refreshNotificationAuthStatus()
+    }
+
+    func refreshNotificationAuthStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let status = settings.authorizationStatus
+            Task { @MainActor [weak self] in
+                self?.notificationAuthStatus = status
+            }
+        }
     }
 
     // MARK: - Settings Persistence Bindings
@@ -203,16 +218,86 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         config.userContentController.add(proxy, name: "antigravityNative")
         config.userContentController.add(proxy, name: "antigravityUsage")
 
+        let earlyNotificationScriptSource = """
+        (function() {
+            const host = (window.location.hostname || '').toLowerCase();
+            const isTopFrame = (window === window.top);
+            if (!isTopFrame && (host.indexOf('ogs.google.') !== -1 || host.indexOf('accounts.google.') !== -1 || host.indexOf('gstatic.') !== -1)) {
+                return;
+            }
+            if (window.__agEarlyNotificationHooked) return;
+            window.__agEarlyNotificationHooked = true;
+
+            function postWebNotif(title, body, tag) {
+                try {
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
+                        window.webkit.messageHandlers.antigravityNative.postMessage({
+                            action: 'webNotification',
+                            title: String(title || ''),
+                            body: String(body || ''),
+                            tag: String(tag || '')
+                        });
+                    }
+                } catch(e) {}
+            }
+
+            try {
+                const OrigNotification = window.Notification;
+                function BridgedNotification(title, options) {
+                    const opts = options && typeof options === 'object' ? options : {};
+                    postWebNotif(title, opts.body || '', opts.tag || '');
+                    this.title = String(title || '');
+                    this.body = String(opts.body || '');
+                    this.tag = String(opts.tag || '');
+                    this.close = function() {};
+                    this.addEventListener = function() {};
+                    this.removeEventListener = function() {};
+                    if (OrigNotification && typeof OrigNotification === 'function') {
+                        try { return new OrigNotification(title, options); } catch(e) {}
+                    }
+                }
+                BridgedNotification.permission = 'granted';
+                BridgedNotification.maxActions = 2;
+                BridgedNotification.requestPermission = function(cb) {
+                    if (typeof cb === 'function') {
+                        try { cb('granted'); } catch(e) {}
+                    }
+                    return Promise.resolve('granted');
+                };
+                window.Notification = BridgedNotification;
+            } catch(e) {}
+
+            try {
+                if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype && ServiceWorkerRegistration.prototype.showNotification) {
+                    const origShow = ServiceWorkerRegistration.prototype.showNotification;
+                    ServiceWorkerRegistration.prototype.showNotification = function(title, options) {
+                        const opts = options && typeof options === 'object' ? options : {};
+                        postWebNotif(title, opts.body || '', opts.tag || '');
+                        try { return origShow.apply(this, arguments); } catch(e) { return Promise.resolve(); }
+                    };
+                }
+            } catch(e) {}
+        })();
+        """
+        let earlyNotificationScript = WKUserScript(source: earlyNotificationScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(earlyNotificationScript)
+
         let watcherScriptSource = """
         (function() {
+            const host = (window.location.hostname || '').toLowerCase();
+            const isTopFrame = (window === window.top);
+            if (!isTopFrame && (host.indexOf('ogs.google.') !== -1 || host.indexOf('accounts.google.') !== -1 || host.indexOf('gstatic.') !== -1)) {
+                return;
+            }
             if (window.__agCompletionWatcherActive) return;
             window.__agCompletionWatcherActive = true;
 
-            const SETTLE_INITIAL_MS = 5500;
-            const SETTLE_ROUTE_MS = 3500;
-            const MIN_BUSY_MS = 2000;
-            const IDLE_CONFIRM_MS = 2800;
-            const NOTIFY_COOLDOWN_MS = 8000;
+            const SETTLE_INITIAL_MS = 4500;
+            const SETTLE_ROUTE_MS = 3000;
+            const MIN_BUSY_MS = 1800;
+            const IDLE_CONFIRM_MS = 1800;
+            const MUTATION_QUIET_MS = 1600;
+            const NOTIFY_COOLDOWN_MS = 7000;
 
             let settleUntil = Date.now() + SETTLE_INITIAL_MS;
             let isBusy = false;
@@ -236,7 +321,30 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 } catch(e) {}
             }
 
+            function collectDeep(root, selector) {
+                const results = [];
+                const stack = [root || document];
+                while (stack.length > 0) {
+                    const cur = stack.pop();
+                    if (!cur) continue;
+                    if (cur.querySelectorAll) {
+                        try {
+                            const matched = cur.querySelectorAll(selector);
+                            for (let i = 0; i < matched.length; i++) results.push(matched[i]);
+                        } catch(e) {}
+                        const all = cur.querySelectorAll('*');
+                        for (let i = 0; i < all.length; i++) {
+                            if (all[i].shadowRoot) stack.push(all[i].shadowRoot);
+                        }
+                    }
+                }
+                return results;
+            }
+
             function resetState(reason, extraSettleMs) {
+                if (isBusy) {
+                    postNative({ action: 'conversationBusyChanged', busy: false });
+                }
                 isBusy = false;
                 hadExplicitBusyUI = false;
                 busyStartTime = 0;
@@ -254,7 +362,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 if (location.href !== lastHref) {
                     lastHref = location.href;
                     resetState('route', SETTLE_ROUTE_MS);
-                    postNative({ action: 'navigationStateChanged' });
+                    if (isTopFrame) {
+                        postNative({ action: 'navigationStateChanged' });
+                    }
                 }
             }
 
@@ -291,7 +401,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 }
                 const vh = window.innerHeight || 800;
                 const rect = btn.getBoundingClientRect();
-                if (rect.top >= vh - 220 && rect.width >= 20 && rect.width <= 56 && rect.height >= 20 && rect.height <= 56) {
+                if (rect.top >= vh - 240 && rect.width >= 18 && rect.width <= 60 && rect.height >= 18 && rect.height <= 60) {
                     const svg = btn.querySelector('svg');
                     if (svg && svg.querySelector('rect') && !svg.querySelector('path')) {
                         return true;
@@ -321,7 +431,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 }
                 const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '')).toLowerCase();
                 const rect = btn.getBoundingClientRect();
-                const isNearBottomComposer = rect.bottom >= (window.innerHeight || 800) - 240;
+                const isNearBottomComposer = rect.bottom >= (window.innerHeight || 800) - 260;
                 if (/\\b(send|submit|gửi)\\b/i.test(label) || (btn.type === 'submit' && isNearBottomComposer)) {
                     markUserSent();
                 }
@@ -343,11 +453,14 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         '.project-name'
                     ];
                     for (let i = 0; i < selectors.length; i++) {
-                        const el = document.querySelector(selectors[i]);
-                        if (el && isElementVisible(el)) {
-                            const txt = (el.getAttribute('data-project-name') || el.getAttribute('data-project') || el.innerText || '').trim();
-                            if (txt && txt.length >= 2 && txt.length <= 45) {
-                                return txt.split('\\n')[0].trim();
+                        const els = collectDeep(document, selectors[i]);
+                        for (let j = 0; j < els.length; j++) {
+                            const el = els[j];
+                            if (el && isElementVisible(el)) {
+                                const txt = (el.getAttribute('data-project-name') || el.getAttribute('data-project') || el.innerText || '').trim();
+                                if (txt && txt.length >= 2 && txt.length <= 45) {
+                                    return txt.split('\\n')[0].trim();
+                                }
                             }
                         }
                     }
@@ -363,35 +476,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 });
             }
 
-            try {
-                const NativeNotification = window.Notification;
-                function BridgedNotification(title, options) {
-                    try {
-                        const now = Date.now();
-                        if (now >= settleUntil && (now - lastNotifiedAt) >= NOTIFY_COOLDOWN_MS) {
-                            lastNotifiedAt = now;
-                            postFinished(title || lastTitle || document.title);
-                        }
-                    } catch(e) {}
-                    if (NativeNotification) {
-                        try { return new NativeNotification(title, options); } catch(e) {}
-                    }
-                }
-                BridgedNotification.permission = 'granted';
-                BridgedNotification.requestPermission = function(cb) {
-                    if (typeof cb === 'function') cb('granted');
-                    return Promise.resolve('granted');
-                };
-                window.Notification = BridgedNotification;
-            } catch(e) {}
-
             function getMainContentLength() {
                 const main = document.querySelector('main, [role="main"]') || document.body;
                 return main && main.innerText ? main.innerText.length : 0;
             }
 
             function detectActiveStopButton() {
-                const buttons = document.querySelectorAll('button, [role="button"]');
+                const buttons = collectDeep(document, 'button, [role="button"], md-icon-button');
                 for (let i = 0; i < buttons.length; i++) {
                     const btn = buttons[i];
                     if (btn.disabled || !isElementVisible(btn)) continue;
@@ -404,7 +495,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
             function detectLiveRunningIndicator() {
                 const vh = window.innerHeight || 800;
-                const candidates = document.querySelectorAll('[role="status"], [aria-live], [data-state="running"], [data-status="running"], [aria-busy="true"]');
+                const candidates = collectDeep(document, '[role="status"], [aria-live], [data-state="running"], [data-status="running"], [aria-busy="true"]');
                 for (let i = 0; i < candidates.length; i++) {
                     const el = candidates[i];
                     if (!isElementVisible(el)) continue;
@@ -492,6 +583,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 const userJustSent = userSentAt > 0 && (now - userSentAt) < 15000;
 
                 if (now < settleUntil && !userJustSent) {
+                    if (isBusy) {
+                        postNative({ action: 'conversationBusyChanged', busy: false });
+                    }
                     isBusy = false;
                     hadExplicitBusyUI = false;
                     idleSince = 0;
@@ -515,6 +609,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         busyStartTextLen = getMainContentLength();
                         const h = document.querySelector('h1, h2, [role="heading"], .conversation-title');
                         lastTitle = h ? h.textContent.trim() : document.title;
+                        postNative({ action: 'conversationBusyChanged', busy: true, projectName: detectProjectName() });
                     }
                 } else if (isBusy) {
                     if (location.href !== busyUrl) {
@@ -528,7 +623,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     }
 
                     const idleDuration = now - idleSince;
-                    const mutationQuiet = (lastContentMutationAt === 0) || ((now - lastContentMutationAt) >= 2200);
+                    const mutationQuiet = (lastContentMutationAt === 0) || ((now - lastContentMutationAt) >= MUTATION_QUIET_MS);
 
                     if (idleDuration >= IDLE_CONFIRM_MS && mutationQuiet) {
                         const busyDuration = idleSince - busyStartTime;
@@ -541,6 +636,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         idleSince = 0;
                         addedCharsSinceUserSend = 0;
                         userSentAt = 0;
+                        postNative({ action: 'conversationBusyChanged', busy: false });
 
                         if (shouldNotify && (now - lastNotifiedAt) >= NOTIFY_COOLDOWN_MS) {
                             lastNotifiedAt = now;
@@ -550,9 +646,34 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 }
             }
 
+            window.__agCheckCompletionNow = function() {
+                check();
+            };
+
+            function broadcastToChildren(msg) {
+                try {
+                    for (let i = 0; i < window.frames.length; i++) {
+                        try { window.frames[i].postMessage(msg, '*'); } catch(e) {}
+                    }
+                } catch(e) {}
+            }
+
+            window.__agBroadcastWatcherCommand = function(cmd) {
+                if (cmd === 'check') check();
+                else if (cmd === 'reset') resetState('native', SETTLE_INITIAL_MS);
+                broadcastToChildren({ type: '__AG_WATCHER_CMD__', cmd: cmd });
+            };
+
+            window.addEventListener('message', function(ev) {
+                const d = ev && ev.data;
+                if (d && d.type === '__AG_WATCHER_CMD__') {
+                    window.__agBroadcastWatcherCommand(d.cmd);
+                }
+            });
+
             setInterval(check, 600);
 
-            // Google Multi-Account Observer (tracks WIZ_global_data.oPEP7c, /u/<idx>/, & OneGoogle bar clicks)
+            // Google Multi-Account Observer (only runs in antigravity.google.* top frame)
             function readActiveAccountState() {
                 let email = '';
                 let sessionIndex = '';
@@ -585,7 +706,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             let prevReportedAccountKey = '';
             function reportAccountState(force) {
                 try {
-                    if (window.location.hostname.indexOf('antigravity.google') === -1) return;
+                    if (host.indexOf('antigravity.google') === -1) return;
                     const st = readActiveAccountState();
                     const key = st.email + '|' + st.sessionIndex;
                     if (!force && !st.email && !st.sessionIndex) return;
@@ -634,12 +755,14 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 } catch(e) {}
             }, true);
 
-            reportAccountState(true);
-            setInterval(function() { reportAccountState(false); }, 1000);
+            if (isTopFrame) {
+                reportAccountState(true);
+                setInterval(function() { reportAccountState(false); }, 1000);
+            }
         })();
         """
 
-        let watcherUserScript = WKUserScript(source: watcherScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        let watcherUserScript = WKUserScript(source: watcherScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(watcherUserScript)
 
         let popupScriptSource = """
@@ -1005,16 +1128,18 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             suppressNotificationUntil = target
         }
         if resetWebViewWatcher, let activeWv = webViews[activeWorkspaceId] {
-            activeWv.evaluateJavaScript("window.__agResetWatcher && window.__agResetWatcher('native');", completionHandler: nil)
+            activeWv.evaluateJavaScript("window.__agBroadcastWatcherCommand ? window.__agBroadcastWatcherCommand('reset') : (window.__agResetWatcher && window.__agResetWatcher('native'));", completionHandler: nil)
         }
     }
 
     func triggerTestNotification() {
         triggerConversationFinishedNotification(
             title: "Thử Nghiệm Thông Báo Hệ Thống",
+            customBody: nil,
             projectName: activeWorkspace?.name,
             sourceWebView: nil,
-            isTest: true
+            isTest: true,
+            bypassSettleSuppress: true
         )
     }
 
@@ -1037,16 +1162,23 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         }
     }
 
-    private func triggerConversationFinishedNotification(title: String, projectName: String? = nil, sourceWebView: WKWebView? = nil, isTest: Bool = false) {
+    private func triggerConversationFinishedNotification(
+        title: String,
+        customBody: String? = nil,
+        projectName: String? = nil,
+        sourceWebView: WKWebView? = nil,
+        isTest: Bool = false,
+        bypassSettleSuppress: Bool = false
+    ) {
         guard notificationsEnabled else { return }
 
         if !isTest {
             let now = Date()
-            if now < suppressNotificationUntil {
+            if !bypassSettleSuppress && now < suppressNotificationUntil {
                 print("[Notification] Suppressed during launch/reload/navigation settle window.")
                 return
             }
-            if now.timeIntervalSince(lastNotificationFiredAt) < 8.0 {
+            if now.timeIntervalSince(lastNotificationFiredAt) < 6.0 {
                 print("[Notification] Skipped due to deduplication cooldown.")
                 return
             }
@@ -1065,13 +1197,24 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             return sourceWs?.name ?? "Dự Án Antigravity"
         }()
 
+        let cleanBody: String = {
+            if let b = customBody?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+                return b
+            }
+            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTitle.isEmpty && cleanTitle != "Hội thoại Antigravity" && cleanTitle != resolvedProjectName && cleanTitle != "Antigravity" {
+                return cleanTitle
+            }
+            return "Đã hoàn thành phản hồi và tác vụ mới."
+        }()
+
         let isAppActive = UIApplication.shared.applicationState == .active
         if isAppActive {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             AudioServicesPlaySystemSound(1025)
             showToast(
                 title: "Dự Án: \(resolvedProjectName)",
-                message: "Đã hoàn thành phản hồi và tác vụ mới.",
+                message: cleanBody,
                 symbolName: "checkmark.seal.fill",
                 tint: .green
             )
@@ -1081,9 +1224,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             let content = UNMutableNotificationContent()
             content.title = "Dự Án: \(resolvedProjectName)"
             content.subtitle = "Đã Hoàn Thành Phản Hồi"
-            content.body = "Dự án \"\(resolvedProjectName)\" đã có kết quả mới. Chạm để xem chi tiết."
+            content.body = cleanBody
             content.sound = .default
             content.badge = isAppActive ? nil : 1
+            content.userInfo = ["workspaceId": sourceWs?.id ?? ""]
 
             let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
@@ -1240,7 +1384,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             activeWv.evaluateJavaScript("window.__agReportAccountState && window.__agReportAccountState();", completionHandler: nil)
         }
         flushWebViewPersistence()
+        scheduleBackgroundRefresh()
 
+        bgPollTask?.cancel()
         if bgTask != .invalid {
             UIApplication.shared.endBackgroundTask(bgTask)
             bgTask = .invalid
@@ -1250,9 +1396,21 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 print("[Background] Keep-alive task expired by iOS.")
+                self.bgPollTask?.cancel()
                 if self.bgTask != .invalid {
                     UIApplication.shared.endBackgroundTask(self.bgTask)
                     self.bgTask = .invalid
+                }
+            }
+        }
+
+        // Actively nudge completion watchers across all open tabs while iOS keeps background task alive (~25-30s)
+        bgPollTask = Task { @MainActor [weak self] in
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, let self = self, UIApplication.shared.applicationState != .active else { return }
+                for (_, wv) in self.webViews {
+                    wv.evaluateJavaScript("window.__agBroadcastWatcherCommand && window.__agBroadcastWatcherCommand('check');", completionHandler: nil)
                 }
             }
         }
@@ -1260,8 +1418,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func handleAppWillEnterForeground() {
         let elapsed = Date().timeIntervalSince(lastBackgroundDate)
-        print("[Foreground] App will enter foreground. Time away: \(Int(elapsed))s")
+        print("[Foreground] App will enter foreground. Time away: \(Int(elapsed))s, busy=\(busyWorkspaceIds.count)")
 
+        bgPollTask?.cancel()
         if #available(iOS 16.0, *) {
             UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
         } else {
@@ -1273,12 +1432,19 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             bgTask = .invalid
         }
 
-        if autoSyncEnabled && elapsed >= 6.0 {
-            suppressNotifications(for: 7.0, resetWebViewWatcher: true)
+        let wasBusyWhileAway = !busyWorkspaceIds.isEmpty
+        dispatchWakeupEventsToAllWebViews()
+
+        if wasBusyWhileAway {
+            // Check immediately for tasks that completed while WebKit was suspended, without wiping page!
+            for (_, wv) in webViews {
+                wv.evaluateJavaScript("window.__agBroadcastWatcherCommand && window.__agBroadcastWatcherCommand('check');", completionHandler: nil)
+            }
+        } else if autoSyncEnabled && elapsed >= 60.0 {
+            suppressNotifications(for: 5.5, resetWebViewWatcher: true)
             wakeUpAndAutoSyncWebViews(timeAway: elapsed)
         } else {
-            suppressNotifications(for: 2.5, resetWebViewWatcher: false)
-            dispatchWakeupEventsToActiveWebView()
+            suppressNotifications(for: 2.0, resetWebViewWatcher: false)
         }
     }
 
@@ -1288,11 +1454,58 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         } else {
             UIApplication.shared.applicationIconBadgeNumber = 0
         }
-        dispatchWakeupEventsToActiveWebView()
+        refreshNotificationAuthStatus()
+        dispatchWakeupEventsToAllWebViews()
     }
 
     func handleAppWillTerminate() {
+        bgPollTask?.cancel()
         flushWebViewPersistence()
+    }
+
+    private func scheduleBackgroundRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: WorkspaceEngine.bgRefreshIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 25)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    func handleBackgroundRefresh(task: BGAppRefreshTask) {
+        scheduleBackgroundRefresh()
+
+        let checkTask = Task { @MainActor [weak self] in
+            guard let self = self else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.dispatchWakeupEventsToAllWebViews()
+            for (_, wv) in self.webViews {
+                wv.evaluateJavaScript("window.__agBroadcastWatcherCommand && window.__agBroadcastWatcherCommand('check');", completionHandler: nil)
+            }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            for (_, wv) in self.webViews {
+                wv.evaluateJavaScript("window.__agBroadcastWatcherCommand && window.__agBroadcastWatcherCommand('check');", completionHandler: nil)
+            }
+            task.setTaskCompleted(success: true)
+        }
+
+        task.expirationHandler = {
+            checkTask.cancel()
+            task.setTaskCompleted(success: false)
+        }
+    }
+
+    private func dispatchWakeupEventsToAllWebViews() {
+        let jsWakeup = """
+        (function() {
+            window.dispatchEvent(new Event('online'));
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+        })();
+        """
+        for (_, wv) in webViews {
+            wv.evaluateJavaScript(jsWakeup, completionHandler: nil)
+        }
     }
 
     private func dispatchWakeupEventsToActiveWebView() {
@@ -1338,11 +1551,44 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     DownloadManager.shared.startDownload(url: url, customFilename: filename)
                     openDownloadsTab()
                 }
+            case "webNotification":
+                let title = body["title"] as? String ?? ""
+                let notifBody = body["body"] as? String
+                if let ws = workspaces.first(where: { webViews[$0.id] == message.webView }) {
+                    busyWorkspaceIds.remove(ws.id)
+                }
+                triggerConversationFinishedNotification(
+                    title: title,
+                    customBody: notifBody,
+                    projectName: nil,
+                    sourceWebView: message.webView,
+                    isTest: false,
+                    bypassSettleSuppress: true
+                )
+            case "conversationBusyChanged":
+                let isBusyFlag = body["busy"] as? Bool ?? false
+                if let ws = workspaces.first(where: { webViews[$0.id] == message.webView }) ?? activeWorkspace {
+                    if isBusyFlag {
+                        busyWorkspaceIds.insert(ws.id)
+                    } else {
+                        busyWorkspaceIds.remove(ws.id)
+                    }
+                }
             case "conversationFinished":
                 let title = body["title"] as? String ?? ""
                 let projectName = body["projectName"] as? String
                 let isTest = body["isTest"] as? Bool ?? false
-                triggerConversationFinishedNotification(title: title, projectName: projectName, sourceWebView: message.webView, isTest: isTest)
+                if let ws = workspaces.first(where: { webViews[$0.id] == message.webView }) {
+                    busyWorkspaceIds.remove(ws.id)
+                }
+                triggerConversationFinishedNotification(
+                    title: title,
+                    customBody: nil,
+                    projectName: projectName,
+                    sourceWebView: message.webView,
+                    isTest: isTest,
+                    bypassSettleSuppress: isTest
+                )
             case "openSettings":
                 selectedTab = .settings
             case "goHome":
