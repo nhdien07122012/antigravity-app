@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.4] - Build 41 - 2026-12-12
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `d58ee9c`
+- **GitHub Actions Run:** `48999596508` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để hệ thống thông báo hoàn thành hội thoại trên iOS (bao gồm cả thông báo trình duyệt `window.Notification` / `ServiceWorkerRegistration.showNotification` khi thu nhỏ app/khóa màn hình): nạp bridge Notification ngay từ `.atDocumentStart` trên tất cả khung (`forMainFrameOnly: false` xuyên vào iframe `antigravity.static.usercontent.goog`), bật theo dõi DOM xuyên Shadow DOM đa khung, tích hợp `BGAppRefreshTask` (`UIBackgroundModes: fetch`) và giữ nguyên phiên không reload xóa trạng thái khi quay lại app từ đa nhiệm.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
@@ -18,7 +18,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.4 (Build 41)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert d58ee9c --no-edit
   ```
 
 ---
