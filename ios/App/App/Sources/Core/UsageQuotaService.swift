@@ -88,10 +88,23 @@ enum UsageVietnameseLocalizer {
     }
 
     static func localizeMetricLabel(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Giới hạn sử dụng" }
-        let lower = trimmed.lowercased()
 
+        // Normalize previously cached awkward strings like "Giới hạn Gemini 4 Carbon Medium Weekly"
+        if trimmed.hasPrefix("Giới hạn ") {
+            let tail = String(trimmed.dropFirst("Giới hạn ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let r1 = try? NSRegularExpression(pattern: "^(.+?)\\s+(weekly|daily|monthly|hourly|\\d+h|\\d+d|\\d+m)$", options: [.caseInsensitive]),
+               let m1 = r1.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
+               let modelRange = Range(m1.range(at: 1), in: tail),
+               let unitRange = Range(m1.range(at: 2), in: tail) {
+                let modelPart = String(tail[modelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let unitPart = localizeLimitWindow(String(tail[unitRange]))
+                return "\(modelPart) (\(unitPart))"
+            }
+        }
+
+        let lower = trimmed.lowercased()
         if lower == "weekly limit" { return "Giới hạn tuần" }
         if lower == "daily limit" { return "Giới hạn ngày" }
         if lower == "monthly limit" { return "Giới hạn tháng" }
@@ -119,13 +132,52 @@ enum UsageVietnameseLocalizer {
             return "Giới hạn \(trimmed[r]) phút"
         }
 
+        // Model + limit pattern: e.g. "Gemini 4 Carbon Medium Weekly limit" or "Gemini 4 Hydrogen Extra High 5h limit"
+        if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+(weekly|daily|monthly|hourly|session|\\d+\\s*h(?:our(?:s)?)?|\\d+\\s*d(?:ay(?:s)?)?|\\d+\\s*m(?:in(?:ute)?(?:s)?)?)\\s+limit$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let modelRange = Range(match.range(at: 1), in: trimmed),
+           let windowRange = Range(match.range(at: 2), in: trimmed) {
+            let modelName = String(trimmed[modelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let windowLabel = localizeLimitWindow(String(trimmed[windowRange]))
+            if !modelName.isEmpty {
+                return "\(modelName) (\(windowLabel))"
+            }
+            return windowLabel
+        }
+
         if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+limit$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let r = Range(match.range(at: 1), in: trimmed) {
-            return "Giới hạn \(trimmed[r])"
+            trimmed = String(trimmed[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Giới hạn \(trimmed)"
         }
 
         return trimmed
+    }
+
+    private static func localizeLimitWindow(_ windowRaw: String) -> String {
+        let lower = windowRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "weekly" { return "Giới hạn tuần" }
+        if lower == "daily" { return "Giới hạn ngày" }
+        if lower == "monthly" { return "Giới hạn tháng" }
+        if lower == "hourly" { return "Giới hạn giờ" }
+        if lower == "session" { return "Giới hạn phiên" }
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*h(?:our(?:s)?)?$", options: [.caseInsensitive]),
+           let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let g = Range(m.range(at: 1), in: lower) {
+            return "Giới hạn \(lower[g]) giờ"
+        }
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*d(?:ay(?:s)?)?$", options: [.caseInsensitive]),
+           let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let g = Range(m.range(at: 1), in: lower) {
+            return "Giới hạn \(lower[g]) ngày"
+        }
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*m(?:in(?:ute)?(?:s)?)?$", options: [.caseInsensitive]),
+           let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let g = Range(m.range(at: 1), in: lower) {
+            return "Giới hạn \(lower[g]) phút"
+        }
+        return "Giới hạn \(windowRaw)"
     }
 
     static func localizeResetText(_ raw: String?) -> String? {
@@ -391,7 +443,7 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
         config.userContentController.addUserScript(earlyScript)
 
         let script = WKUserScript(
-            source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: true),
+            source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: true, isInteractive: true),
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
@@ -684,7 +736,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private func scheduleFetchTimeout() {
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            try? await Task.sleep(nanoseconds: 36_000_000_000)
             guard !Task.isCancelled, let self = self else { return }
             guard self.syncState.isLoading else { return }
 
@@ -849,7 +901,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         config.userContentController.addUserScript(earlyScript)
 
         let script = WKUserScript(
-            source: buildProbeJavaScript(autoNavigate: true),
+            source: buildProbeJavaScript(autoNavigate: true, isInteractive: false),
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
@@ -881,6 +933,13 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             syncState = .loading("Đang mở bảng Usage ẩn trên web...")
         }
         webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(false);", completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil {
+            webView.load(navigationAction.request)
+        }
+        return nil
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1011,8 +1070,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     // MARK: - Shadow-DOM & Iframe-Piercing Usage Extractor + Smart Probe JS
-    func buildProbeJavaScript(autoNavigate: Bool) -> String {
+    func buildProbeJavaScript(autoNavigate: Bool, isInteractive: Bool = false) -> String {
         let autoFlag = autoNavigate ? "true" : "false"
+        let interactiveFlag = isInteractive ? "true" : "false"
         let learnedJsonData = try? JSONSerialization.data(withJSONObject: learnedMenuLabels, options: [])
         let learnedJsonStr = learnedJsonData.flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let escapedLearnedJson = learnedJsonStr
@@ -1028,21 +1088,47 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             if (window.__agUsageProbeInstalled) return;
             window.__agUsageProbeInstalled = true;
 
+            const IS_INTERACTIVE = \(interactiveFlag);
             const LEARNED_LABELS = JSON.parse("\(escapedLearnedJson)");
             let userClickTrail = [];
             let explorerTrail = [];
-            let userTookManualControl = false;
-            try {
-                document.addEventListener('click', function(ev) {
-                    if (!ev.isTrusted) return;
-                    userTookManualControl = true;
-                    const t = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex]') : ev.target;
-                    const raw = t ? (t.innerText || t.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim() : '';
-                    if (raw && raw.length >= 2 && raw.length <= 40) {
-                        userClickTrail.push(raw);
-                        if (userClickTrail.length > 6) userClickTrail.shift();
+            let navTrace = [];
+            let manualPauseUntil = 0;
+
+            function pushTrace(tag) {
+                navTrace.push(tag);
+                if (navTrace.length > 14) navTrace.shift();
+            }
+
+            function recordHumanInteraction(ev) {
+                if (!ev || !ev.isTrusted) return;
+                manualPauseUntil = Date.now() + 6000;
+                try {
+                    const path = ev.composedPath ? ev.composedPath() : [ev.target];
+                    let pickedLabel = '';
+                    for (let i = 0; i < path.length && i < 8; i++) {
+                        const node = path[i];
+                        if (!node || node.nodeType !== 1) continue;
+                        const aria = (node.getAttribute && (node.getAttribute('aria-label') || node.getAttribute('title') || '')) || '';
+                        const txt = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+                        const candidate = (txt && txt.length <= 42) ? txt : aria.replace(/\\s+/g, ' ').trim();
+                        if (candidate && candidate.length >= 2 && candidate.length <= 42) {
+                            pickedLabel = candidate;
+                            if (node.matches && node.matches('button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex]')) {
+                                break;
+                            }
+                        }
                     }
-                }, true);
+                    if (pickedLabel && userClickTrail[userClickTrail.length - 1] !== pickedLabel) {
+                        userClickTrail.push(pickedLabel);
+                        if (userClickTrail.length > 8) userClickTrail.shift();
+                    }
+                } catch(e) {}
+            }
+
+            try {
+                document.addEventListener('pointerdown', recordHumanInteraction, true);
+                document.addEventListener('click', recordHumanInteraction, true);
             } catch(e) {}
 
             function postMsg(payload) {
@@ -1130,11 +1216,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return null;
             }
 
-            function isVisible(el) {
+            function isElementRendered(el, requireVerticalViewport) {
                 if (!el) return false;
                 let cur = el;
                 while (cur) {
                     if (cur.nodeType === 1) {
+                        if (cur.getAttribute && (cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('hidden') || cur.hasAttribute('inert'))) {
+                            return false;
+                        }
                         const style = window.getComputedStyle(cur);
                         if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.05) {
                             return false;
@@ -1144,7 +1233,20 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 }
                 if (!el.getBoundingClientRect) return false;
                 const rect = el.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0;
+                if (rect.width <= 0 || rect.height <= 0) return false;
+                const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                const vh = window.innerHeight || document.documentElement.clientHeight || 844;
+                if (rect.right <= 2 || rect.left >= vw - 2) {
+                    return false;
+                }
+                if (requireVerticalViewport && (rect.bottom <= 2 || rect.top >= vh - 2)) {
+                    return false;
+                }
+                return true;
+            }
+
+            function isVisible(el) {
+                return isElementRendered(el, false);
             }
 
             function readAccount() {
@@ -1186,11 +1288,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     try {
                         const style = window.getComputedStyle(cur);
                         const r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-                        if (style && style.cursor === 'pointer' && r && r.width >= 90 && r.height >= 26 && r.height <= 110) {
+                        if (style && style.cursor === 'pointer' && r && r.width >= 72 && r.height >= 24 && r.height <= 220) {
                             fallbackCursorRow = cur;
-                        } else if (!fallbackCursorRow && cur.tagName === 'DIV' && r && r.width >= 150 && r.height >= 32 && r.height <= 88) {
+                        } else if (!fallbackCursorRow && cur.tagName === 'DIV' && r && r.width >= 120 && r.height >= 28 && r.height <= 180) {
                             const txtLen = ((cur.innerText || '').trim()).length;
-                            if (txtLen > 0 && txtLen <= 90) {
+                            if (txtLen > 0 && txtLen <= 120) {
                                 fallbackCursorRow = cur;
                             }
                         }
@@ -1414,8 +1516,13 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         const pctVal = parseInt(pctMatch[1], 10);
                         let label = '';
                         for (let c = 0; c < chunks.length; c++) {
-                            if (!/\\d{1,3}\\s*%/.test(chunks[c])) {
-                                label += (label ? ' ' : '') + chunks[c];
+                            const cleaned = chunks[c]
+                                .replace(/(?:còn(?:\\s+lại)?\\s*)?\\d{1,3}\\s*%\\s*(?:left|remaining|còn(?:\\s+lại)?)?/gi, '')
+                                .replace(/[·•|]+/g, ' ')
+                                .replace(/\\s+/g, ' ')
+                                .trim();
+                            if (cleaned.length > 0) {
+                                label += (label ? ' ' : '') + cleaned;
                             }
                         }
                         label = label.trim() || 'Quota limit';
@@ -1481,7 +1588,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     if (matchesLearned || matchesUsageKeyword) {
                         const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
                         if (!parent || !isVisible(parent)) continue;
-                        if (closestDeep(parent, 'textarea, [contenteditable="true"], pre, code, h1, h2')) continue;
+                        if (closestDeep(parent, 'textarea, [contenteditable="true"], pre, code')) continue;
 
                         const r = parent.getBoundingClientRect();
                         if (r.width < 10 || r.height < 8) continue;
@@ -1500,12 +1607,15 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
                         const clickable = findInteractiveRow(parent, scopeEl);
                         if (clickable && isVisible(clickable)) {
+                            if ((clickable.tagName === 'H1' || clickable.tagName === 'H2') && !closestDeep(parent, 'button, [role="button"], a')) {
+                                continue;
+                            }
                             return { el: clickable, label: v };
                         }
                     }
                 }
 
-                const ariaCandidates = collectElementsDeep(scopeEl, '[aria-label*="Usage" i], [title*="Usage" i], [data-testid*="usage" i]');
+                const ariaCandidates = collectElementsDeep(scopeEl, '[aria-label*="Usage" i], [title*="Usage" i], [data-testid*="usage" i], [aria-label*="Quota" i], [data-testid*="quota" i]');
                 for (let i = ariaCandidates.length - 1; i >= 0; i--) {
                     const el = ariaCandidates[i];
                     if (isVisible(el)) return { el: el, label: el.getAttribute('aria-label') || 'Usage' };
@@ -1514,7 +1624,24 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
 
             function getOpenDialogs() {
-                return collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog').filter(isVisible);
+                const strict = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog, [data-radix-dialog-content]').filter(isVisible);
+                if (strict.length > 0) return strict;
+
+                // Fallback for CSS-only drawer/sheet without [role="dialog"]
+                const panels = collectElementsDeep(document, 'div, section, aside');
+                const vw = window.innerWidth || 390;
+                const vh = window.innerHeight || 844;
+                for (let i = panels.length - 1; i >= 0; i--) {
+                    const p = panels[i];
+                    if (!isVisible(p) || p === document.body || p === document.documentElement) continue;
+                    const style = window.getComputedStyle(p);
+                    if (style.position !== 'fixed' && style.position !== 'absolute') continue;
+                    const r = p.getBoundingClientRect();
+                    if (r.width >= vw * 0.75 && r.height >= vh * 0.55) {
+                        return [p];
+                    }
+                }
+                return [];
             }
 
             const ROOT_SETTINGS_KEYWORDS = [
@@ -1525,12 +1652,23 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
             function isRootSettingsMenu(dlg) {
                 if (!dlg) return false;
-                const txt = (dlg.innerText || collectElementVisibleTextDeep(dlg)).toLowerCase();
+                // Only inspect visible on-screen text (ignores translateX(-100%) / aria-hidden slide panels!)
+                const visibleTxt = collectElementVisibleTextDeep(dlg).toLowerCase();
                 let hits = 0;
                 for (let i = 0; i < ROOT_SETTINGS_KEYWORDS.length; i++) {
-                    if (txt.indexOf(ROOT_SETTINGS_KEYWORDS[i]) !== -1) hits++;
+                    if (visibleTxt.indexOf(ROOT_SETTINGS_KEYWORDS[i]) !== -1) hits++;
                 }
-                return hits >= 3;
+                return hits >= 4;
+            }
+
+            function hasVisibleSpinner(dlg) {
+                const scope = dlg || document.body;
+                if (!scope) return false;
+                const spin = collectElementsDeep(scope, '[role="progressbar"], [aria-busy="true"], .animate-spin, md-circular-progress');
+                for (let i = 0; i < spin.length; i++) {
+                    if (isVisible(spin[i])) return true;
+                }
+                return false;
             }
 
             function scrollDialogContainers(dlg) {
@@ -1573,7 +1711,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     const target = findInteractiveRow(parent, dlg);
                     if (!target || !isVisible(target) || target === dlg) continue;
                     const cr = target.getBoundingClientRect();
-                    if (cr.width < 90 || cr.height < 22 || cr.height > 120) continue;
+                    if (cr.width < 72 || cr.height < 20 || cr.height > 220) continue;
 
                     let priority = 0;
                     if (LEARNED_LABELS.some(function(l) { return l.toLowerCase() === lower; })) {
@@ -1583,16 +1721,16 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     } else if (/google\\s*ai|ai\\s*pro|ai\\s*ultra|ai\\s*plus|plan|subscription|billing|account|@/i.test(lower)) {
                         priority = 240;
                     } else if (/^models$|^mô hình$/i.test(lower)) {
-                        priority = 200;
+                        priority = 220;
                     } else if (/^(application|general|ứng dụng|chung)$/i.test(lower)) {
-                        priority = 120;
+                        priority = 140;
                     } else if (!/^(appearance|shortcuts|notifications|browser|giao diện|phím tắt|thông báo)$/i.test(lower)) {
                         // Profile / User name row at bottom of Settings (e.g. "Giàu Lê")
-                        if (cr.width >= 130 && cr.top >= 100) {
-                            priority = 230;
+                        if (cr.width >= 110) {
+                            priority = 250;
                         }
                     } else {
-                        priority = 40;
+                        priority = 50;
                     }
 
                     if (priority > 0) {
@@ -1730,9 +1868,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         const r = fr.getBoundingClientRect();
                         return (fr.src || fr.id || 'no-src').slice(0, 60) + '(' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
                     });
-                    const dialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog').filter(isVisible);
+                    const dialogs = getOpenDialogs();
                     const dlgText = dialogs.map(function(d) {
-                        return (d.innerText || collectElementVisibleTextDeep(d)).replace(/\\s+/g, ' ').trim().slice(0, 480);
+                        return collectElementVisibleTextDeep(d).replace(/\\s+/g, ' ').trim().slice(0, 480);
                     }).join(' | ');
                     const bodyTxt = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 120);
                     const vis = document.visibilityState + '/' + (document.hidden ? 'H' : 'V');
@@ -1740,7 +1878,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return '[' + (isTopFrame ? 'TOP' : 'IFRAME') + ' ' + vis + ' ' + wh + '] ' +
                         location.href.slice(0, 75) + ' | email=' + (acct.email || '-') +
                         ' | iframes=' + JSON.stringify(iframes) +
-                        ' | btns=[' + topBtns.join(',') + '] | dlgs=[' + dlgText + '] | body=' + bodyTxt;
+                        ' | btns=[' + topBtns.join(',') + '] | dlgs=[' + dlgText + '] | trace=[' + navTrace.join('>') + '] | body=' + bodyTxt;
                 } catch(e) {
                     return 'diag-err';
                 }
@@ -1779,7 +1917,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             });
 
             let probeActive = false;
-            let probeTimer = null;
+            let navTimer = null;
+            let snapshotWatchTimer = null;
+            let capturedCompleted = false;
             let clickedUsageAt = 0;
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
@@ -1790,6 +1930,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let backClickedAt = 0;
             let rootReopenCount = 0;
             let lastEmittedHash = '';
+            let observedShadowRoots = new WeakSet();
 
             if (isTopFrame) {
                 const topAcct = readAccount();
@@ -1799,12 +1940,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
 
             function emitIfSnapshotReady(force) {
+                if (capturedCompleted && !force) return true;
                 const snap = extractUsageSnapshot();
                 if (!snap) return false;
                 const acct = readAccount();
                 const hash = JSON.stringify(snap) + '|' + acct.email + '|' + acct.sessionIndex;
                 if (!force && hash === lastEmittedHash) return true;
                 lastEmittedHash = hash;
+                capturedCompleted = true;
                 const combinedTrail = userClickTrail.length > 0 ? userClickTrail : explorerTrail;
                 postMsg({
                     action: 'usageSnapshotDetected',
@@ -1813,16 +1956,34 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     clickTrail: combinedTrail,
                     snapshot: snap
                 });
-                stopProbe();
+                stopProbe(true);
                 return true;
             }
 
-            function stopProbe() {
+            function stopProbe(alsoStopWatcher) {
                 probeActive = false;
-                if (probeTimer) {
-                    clearInterval(probeTimer);
-                    probeTimer = null;
+                if (navTimer) {
+                    clearInterval(navTimer);
+                    navTimer = null;
                 }
+                if (alsoStopWatcher && snapshotWatchTimer) {
+                    clearInterval(snapshotWatchTimer);
+                    snapshotWatchTimer = null;
+                }
+            }
+
+            function attachShadowObservers() {
+                try {
+                    const all = collectElementsDeep(document, '*');
+                    for (let i = 0; i < all.length; i++) {
+                        const sr = all[i].shadowRoot;
+                        if (sr && !observedShadowRoots.has(sr)) {
+                            observedShadowRoots.add(sr);
+                            const sObs = new MutationObserver(schedulePassiveCheck);
+                            sObs.observe(sr, { childList: true, characterData: true, subtree: true });
+                        }
+                    }
+                } catch(e) {}
             }
 
             function probeTick() {
@@ -1835,7 +1996,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                     if (host.indexOf('accounts.google.') !== -1) {
                         postMsg({ action: 'usageLoginRequired' });
-                        stopProbe();
+                        stopProbe(true);
                         return;
                     }
                     if (document.querySelectorAll('iframe').length > 0) {
@@ -1847,17 +2008,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                // If user manually taps inside Interactive Sheet, pause auto-clicks and let MutationObserver capture passively
-                if (userTookManualControl) {
-                    return;
-                }
-
                 const now = Date.now();
 
-                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 2600) {
+                // In interactive mode, temporarily yield auto-clicking for 6s after a human tap without killing watcher
+                if (IS_INTERACTIVE && now < manualPauseUntil) {
                     return;
                 }
-                if (backClickedAt > 0 && (now - backClickedAt) < 850) {
+
+                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 2800) {
+                    return;
+                }
+                if (backClickedAt > 0 && (now - backClickedAt) < 900) {
                     return;
                 }
 
@@ -1865,6 +2026,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 if (usagePick && usagePick.el && !triedSubmenuMap['__usage_' + usagePick.label.toLowerCase()]) {
                     triedSubmenuMap['__usage_' + usagePick.label.toLowerCase()] = true;
                     if (usagePick.label) explorerTrail.push(usagePick.label);
+                    pushTrace('usage:' + usagePick.label);
                     clickedUsageAt = now;
                     postMsg({ action: 'usageProgress', message: 'Đang mở chi tiết Usage...' });
                     simulateTap(usagePick.el);
@@ -1885,6 +2047,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     if (dialogScrollCount < 2) {
                         dialogScrollCount++;
                         if (scrollDialogContainers(topDlg)) {
+                            pushTrace('scroll-root');
                             postMsg({ action: 'usageProgress', message: 'Đang cuộn tìm mục Usage...' });
                             return;
                         }
@@ -1892,45 +2055,44 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
                     // 2. Try highest-priority untested Settings menu item (Learned -> Account/Giàu Lê -> Models -> Application/General -> others)
                     const subPicks = findSubmenuCandidatesInDialog(topDlg, triedSubmenuMap);
-                    if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 8) {
+                    if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 9) {
                         const pick = subPicks[0];
                         triedSubmenuMap[pick.key] = true;
                         if (pick.label) explorerTrail.push(pick.label);
+                        pushTrace('sub:' + pick.label);
                         subMenuOpenedAt = now;
                         subScrollDone = false;
                         postMsg({ action: 'usageProgress', message: 'Đang kiểm tra mục ' + pick.label + '...' });
                         simulateTap(pick.el);
-                        if (pick.inner && pick.inner !== pick.el) {
-                            setTimeout(function() {
-                                if (probeActive && !emitIfSnapshotReady(false) && isRootSettingsMenu(topDlg)) {
-                                    simulateTap(pick.inner);
-                                }
-                            }, 180);
-                        }
                         return;
                     }
+                    // Exhausted all Settings menu items
+                    pushTrace('root-exhausted');
                 } else if (topDlg) {
                     // Inside a Settings sub-page (e.g. < Models, < Giàu Lê, < Application)
-                    if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < 1500) {
+                    const waitMs = hasVisibleSpinner(topDlg) ? 4200 : 2400;
+                    if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < waitMs) {
                         return;
                     }
                     if (!subScrollDone) {
                         subScrollDone = true;
                         if (scrollDialogContainers(topDlg)) {
-                            subMenuOpenedAt = now - 700;
+                            pushTrace('scroll-sub');
+                            subMenuOpenedAt = now - 1000;
                             return;
                         }
                     }
                     // Look for Back button "<" to return to Root Settings and inspect the next item
                     const backBtn = findDialogBackButton(topDlg);
-                    if (backBtn && Object.keys(triedSubmenuMap).length < 8) {
+                    if (backBtn && Object.keys(triedSubmenuMap).length < 9) {
                         backClickedAt = now;
                         if (explorerTrail.length > 0) explorerTrail.pop();
+                        pushTrace('back');
                         postMsg({ action: 'usageProgress', message: 'Đang quay lại tìm mục Usage...' });
                         simulateTap(backBtn);
                         return;
                     }
-                    // Fallback Escape to close non-Usage dialog so loop can reopen Settings
+                    pushTrace('esc-sub');
                     try {
                         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
                     } catch(e) {}
@@ -1938,7 +2100,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1200) {
+                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1400) {
                     return;
                 }
 
@@ -1950,6 +2112,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 // Reopen main Settings button if dialog unexpectedly closed while we still have untested candidates
                 if (!topDlg && triedCandidateIndex > 0 && rootReopenCount < 3 && Object.keys(triedSubmenuMap).length < 5) {
                     rootReopenCount++;
+                    pushTrace('reopen-settings');
                     clickedSettingsAt = now;
                     simulateTap(candidates[0].el);
                     return;
@@ -1958,29 +2121,35 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6 && !topDlg) {
                     const picked = candidates[triedCandidateIndex];
                     triedCandidateIndex++;
+                    pushTrace('hdr:' + picked.label);
                     clickedSettingsAt = now;
                     dialogScrollCount = 0;
                     subScrollDone = false;
                     subMenuOpenedAt = 0;
                     postMsg({ action: 'usageProgress', message: 'Đang mở cài đặt tài khoản...' });
                     simulateTap(picked.el);
-                } else {
-                    const diagStr = collectFrameDiag();
-                    if (isTopFrame && document.querySelectorAll('iframe').length > 0) {
-                        stopProbe();
-                        return;
-                    }
+                    return;
+                }
+
+                const diagStr = collectFrameDiag();
+                if (isTopFrame && document.querySelectorAll('iframe').length > 0) {
+                    stopProbe(false);
+                    return;
+                }
+                if (!IS_INTERACTIVE) {
                     postMsg({
                         action: 'usageProbeFailed',
                         message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Web Gốc" để đồng bộ trực tiếp.',
                         diagnostics: diagStr
                     });
-                    stopProbe();
                 }
+                // Stop active clicking after exhausting all routes, but KEEP snapshotWatchTimer alive!
+                stopProbe(false);
             }
 
             window.__agRunUsageProbe = function(reset) {
                 if (reset) {
+                    capturedCompleted = false;
                     clickedUsageAt = 0;
                     clickedSettingsAt = 0;
                     triedCandidateIndex = 0;
@@ -1988,30 +2157,48 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     subScrollDone = false;
                     triedSubmenuMap = {};
                     explorerTrail = [];
+                    navTrace = [];
                     subMenuOpenedAt = 0;
                     backClickedAt = 0;
                     rootReopenCount = 0;
                     lastEmittedHash = '';
-                    userTookManualControl = false;
+                    manualPauseUntil = 0;
                 }
-                if (!emitIfSnapshotReady(true)) {
-                    probeActive = true;
-                    if (probeTimer) clearInterval(probeTimer);
-                    probeTimer = setInterval(probeTick, 360);
-                    probeTick();
+                attachShadowObservers();
+                if (!snapshotWatchTimer) {
+                    snapshotWatchTimer = setInterval(function() {
+                        attachShadowObservers();
+                        emitIfSnapshotReady(false);
+                    }, 450);
+                }
+                if (!emitIfSnapshotReady(!!reset)) {
+                    if (!probeActive || reset) {
+                        probeActive = true;
+                        if (navTimer) clearInterval(navTimer);
+                        navTimer = setInterval(probeTick, 380);
+                        probeTick();
+                    }
                 }
             };
 
             let passiveDebounce = null;
-            const obs = new MutationObserver(function() {
+            function schedulePassiveCheck() {
                 if (passiveDebounce) return;
                 passiveDebounce = setTimeout(function() {
                     passiveDebounce = null;
                     emitIfSnapshotReady(false);
-                }, 260);
-            });
+                }, 240);
+            }
+            const obs = new MutationObserver(schedulePassiveCheck);
             if (document.body) {
                 obs.observe(document.body, { childList: true, characterData: true, subtree: true });
+            }
+            attachShadowObservers();
+            if (!snapshotWatchTimer) {
+                snapshotWatchTimer = setInterval(function() {
+                    attachShadowObservers();
+                    emitIfSnapshotReady(false);
+                }, 450);
             }
 
             if (\(autoFlag)) {
