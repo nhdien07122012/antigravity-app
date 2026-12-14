@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.7] - Build 44 - 2026-12-14
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `efb2a8f`
+- **GitHub Actions Run:** `49206870245` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi hộp thoại popup `"Enable Notifications / Download this site as an app... Got it"` của web Antigravity chặn vòng lặp điều hướng ở trạng thái `esc-sub`, khiến cả đồng bộ ẩn lẫn "Xem & Đồng Bộ Trực Tiếp Trên Web" không mở được Settings -> Usage.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -16,7 +16,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.7 (Build 44)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert efb2a8f --no-edit
   ```
 
 ---
