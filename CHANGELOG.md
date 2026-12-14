@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.6] - Build 43 - 2026-12-14
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `b989749`
+- **GitHub Actions Run:** `49205741234` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục tình trạng cả đồng bộ ẩn và "Xem & Đồng Bộ Trực Tiếp Trên Web" không tự động điều hướng/bắt dữ liệu khi giao diện web Antigravity dùng slide-drawer CSS hoặc Shadow DOM và model mới (`Gemini 4`, `Claude Opus 5.5`), buộc người dùng phải mở web gốc bấm thủ công.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -17,7 +17,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.6 (Build 43)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert b989749 --no-edit
   ```
 
 ---
