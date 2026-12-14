@@ -43,7 +43,7 @@ struct LiquidGlassRootView: View {
             .liquidGlassTabBarMinimize(engine.tabBarAutoMinimize)
             .onChange(of: engine.selectedTab) { _, newTab in
                 if newTab == .usage {
-                    UsageQuotaService.shared.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl)
+                    UsageQuotaService.shared.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, trigger: .tabSwitch)
                 }
             }
 

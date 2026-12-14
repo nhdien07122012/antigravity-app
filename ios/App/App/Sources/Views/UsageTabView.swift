@@ -31,7 +31,7 @@ struct UsageTabView: View {
             .navigationTitle("Hạn Mức")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                usageService.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl)
+                usageService.onUsageTabSelected(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, trigger: .viewAppear)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -40,7 +40,7 @@ struct UsageTabView: View {
                     } label: {
                         Image(systemName: "globe")
                     }
-                    .accessibilityLabel("Mở bảng Usage gốc")
+                    .accessibilityLabel("Mở trang hạn mức gốc trên web")
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -131,7 +131,7 @@ struct UsageTabView: View {
                         if usageService.syncState.isLoading {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("Đang đồng bộ hạn mức...")
+                            Text("Đang đồng bộ trực tiếp trên web (ẩn)...")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         } else if let fetchedAt = snap?.fetchedAt {
@@ -202,7 +202,7 @@ struct UsageTabView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
-                    Text("Hệ thống đang tự động trích xuất mục Usage từ phiên Antigravity của bạn.")
+                    Text("Hệ thống đang chạy đồng bộ trực tiếp trên web ở chế độ ẩn để cập nhật hạn mức mới nhất.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -282,7 +282,7 @@ struct UsageTabView: View {
                     Button {
                         showInteractiveWebSheet = true
                     } label: {
-                        Label("Mở Usage Gốc", systemImage: "globe")
+                        Label("Mở Web Gốc", systemImage: "globe")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
@@ -379,7 +379,7 @@ struct UsageTabView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 10) {
-                Text("\(metric.percentLeft)% left")
+                Text("Còn \(metric.percentLeft)%")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(metric.percentLeft == 0 ? .orange : .primary)
 
@@ -412,7 +412,7 @@ struct UsageTabView: View {
                             Text("Xem & Đồng Bộ Trực Tiếp Trên Web")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
-                            Text("Mở nhanh màn hình Usage gốc của Google Antigravity")
+                            Text("Mở nhanh màn hình hạn mức gốc trên web của Google Antigravity")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }

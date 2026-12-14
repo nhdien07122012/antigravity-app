@@ -31,6 +31,229 @@ struct UsageQuotaSnapshot: Codable, Identifiable, Equatable {
     var source: String
 }
 
+enum UsageTabTriggerSource {
+    case tabSwitch
+    case viewAppear
+    case contextChange
+    case manual
+}
+
+// MARK: - Vietnamese Localization Helper for Antigravity English Quota UI
+enum UsageVietnameseLocalizer {
+    static func localize(_ snapshot: UsageQuotaSnapshot) -> UsageQuotaSnapshot {
+        var copy = snapshot
+        copy.planName = localizePlanName(snapshot.planName)
+        copy.planSubtitle = localizePlanSubtitle(snapshot.planSubtitle)
+        copy.upgradeLabel = localizeUpgradeLabel(snapshot.upgradeLabel)
+        copy.groups = snapshot.groups.map { group in
+            UsageModelGroup(
+                name: localizeGroupName(group.name),
+                metrics: group.metrics.map { metric in
+                    UsageLimitMetric(
+                        label: localizeMetricLabel(metric.label),
+                        percentLeft: metric.percentLeft,
+                        resetText: localizeResetText(metric.resetText)
+                    )
+                }
+            )
+        }
+        return copy
+    }
+
+    static func localizeGroupName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Hạn Mức Mô Hình" }
+        let lower = trimmed.lowercased()
+
+        if lower == "gemini models" { return "Các Mô Hình Gemini" }
+        if lower == "claude and gpt models" || lower == "claude & gpt models" {
+            return "Các Mô Hình Claude & GPT"
+        }
+        if lower == "claude models" { return "Các Mô Hình Claude" }
+        if lower == "gpt models" { return "Các Mô Hình GPT" }
+        if lower == "openai models" { return "Các Mô Hình OpenAI" }
+        if lower == "antigravity quota" || lower == "quota" { return "Hạn Mức Antigravity" }
+        if lower == "other models" { return "Các Mô Hình Khác" }
+        if lower == "models" { return "Các Mô Hình" }
+
+        if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+models?$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            let subject = String(trimmed[range])
+                .replacingOccurrences(of: " and ", with: " & ", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Các Mô Hình \(subject)"
+        }
+        return trimmed
+    }
+
+    static func localizeMetricLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Giới hạn sử dụng" }
+        let lower = trimmed.lowercased()
+
+        if lower == "weekly limit" { return "Giới hạn tuần" }
+        if lower == "daily limit" { return "Giới hạn ngày" }
+        if lower == "monthly limit" { return "Giới hạn tháng" }
+        if lower == "hourly limit" { return "Giới hạn giờ" }
+        if lower == "session limit" { return "Giới hạn phiên" }
+        if lower == "rate limit" { return "Giới hạn tần suất" }
+        if lower == "token limit" { return "Giới hạn token" }
+        if lower == "quota limit" || lower == "usage limit" { return "Giới hạn hạn mức" }
+
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*h(?:our(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(match.range(at: 1), in: trimmed) {
+            return "Giới hạn \(trimmed[r]) giờ"
+        }
+
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*d(?:ay(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(match.range(at: 1), in: trimmed) {
+            return "Giới hạn \(trimmed[r]) ngày"
+        }
+
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*m(?:in(?:ute)?(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(match.range(at: 1), in: trimmed) {
+            return "Giới hạn \(trimmed[r]) phút"
+        }
+
+        if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+limit$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(match.range(at: 1), in: trimmed) {
+            return "Giới hạn \(trimmed[r])"
+        }
+
+        return trimmed
+    }
+
+    static func localizeResetText(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        // Already Vietnamese
+        if lower.hasPrefix("đặt lại") || lower.hasPrefix("sắp đặt lại") {
+            return trimmed
+        }
+
+        if lower == "resets soon" || lower == "resetting soon" || lower == "resetting" {
+            return "Sắp đặt lại"
+        }
+        if lower == "resets today" { return "Đặt lại hôm nay" }
+        if lower == "resets tomorrow" { return "Đặt lại vào ngày mai" }
+
+        if let regex = try? NSRegularExpression(pattern: "^resets?\\s+in\\s+(.+)$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            let durationRaw = String(trimmed[range])
+            return "Đặt lại sau \(localizeDuration(durationRaw))"
+        }
+
+        if let regex = try? NSRegularExpression(pattern: "^resets?\\s+at\\s+(.+)$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            return "Đặt lại lúc \(trimmed[range])"
+        }
+
+        return trimmed
+    }
+
+    private static func localizeDuration(_ input: String) -> String {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().contains("less than") && text.lowercased().contains("minute") {
+            return "chưa tới 1 phút"
+        }
+        if text.hasPrefix("<") && text.lowercased().hasSuffix("m") {
+            let digits = text.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let val = Int(digits) {
+                return "chưa tới \(val) phút"
+            }
+        }
+
+        let rules: [(String, String)] = [
+            ("\\b(\\d+)\\s*days?\\b", "$1 ngày"),
+            ("\\b(\\d+)\\s*hours?\\b", "$1 giờ"),
+            ("\\b(\\d+)\\s*hrs?\\b", "$1 giờ"),
+            ("\\b(\\d+)\\s*minutes?\\b", "$1 phút"),
+            ("\\b(\\d+)\\s*mins?\\b", "$1 phút"),
+            ("\\b(\\d+)\\s*seconds?\\b", "$1 giây"),
+            ("\\b(\\d+)\\s*secs?\\b", "$1 giây"),
+            ("\\b(\\d+)\\s*d\\b", "$1 ngày"),
+            ("\\b(\\d+)\\s*h\\b", "$1 giờ"),
+            ("\\b(\\d+)\\s*m\\b", "$1 phút"),
+            ("\\b(\\d+)\\s*s\\b", "$1 giây")
+        ]
+
+        for (pattern, replacement) in rules {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let nsRange = NSRange(text.startIndex..., in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: nsRange, withTemplate: replacement)
+            }
+        }
+
+        while text.contains("  ") {
+            text = text.replacingOccurrences(of: "  ", with: " ")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func localizePlanName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if lower == "free plan" || lower == "free" { return "Gói Miễn Phí" }
+        if lower == "pro plan" { return "Gói Pro" }
+        if lower == "current plan" { return "Gói hiện tại" }
+        return trimmed
+    }
+
+    static func localizePlanSubtitle(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if let regex = try? NSRegularExpression(pattern: "^higher\\s+limits?\\s+on\\s+(.+)$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            return "Hạn mức cao hơn trên \(trimmed[range])"
+        }
+        if lower == "higher limits" || lower == "includes higher limits" {
+            return "Bao gồm hạn mức cao hơn"
+        }
+        if lower == "upgrade for higher limits" {
+            return "Nâng cấp để tăng hạn mức"
+        }
+        if lower == "no active subscription" {
+            return "Chưa đăng ký gói trả phí"
+        }
+        return trimmed
+    }
+
+    static func localizeUpgradeLabel(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if let regex = try? NSRegularExpression(pattern: "^upgrade\\s+to\\s+(.+)$", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            return "Nâng cấp lên \(trimmed[range])"
+        }
+        if lower == "upgrade plan" { return "Nâng cấp gói" }
+        if lower == "upgrade" { return "Nâng cấp" }
+        if lower == "manage plan" { return "Quản lý gói" }
+        if lower == "manage" { return "Quản lý" }
+        return trimmed
+    }
+}
+
 enum UsageSyncState: Equatable {
     case idle
     case loading(String)
@@ -130,7 +353,7 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Bảng Usage Trực Tiếp"
+        title = "Bảng Hạn Mức Trực Tiếp (Web)"
         view.backgroundColor = .systemBackground
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
@@ -218,6 +441,15 @@ private final class InteractiveUsageWebViewController: UIViewController, WKNavig
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else { return }
 
+        if action == "usageAccountContext" {
+            let topEmail = (body["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let topIdx = (body["sessionIndex"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor in
+                UsageQuotaService.shared.updateTopFrameAccountContext(email: topEmail, sessionIndex: topIdx)
+            }
+            return
+        }
+
         if action == "usageSnapshotDetected" {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -251,14 +483,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private var activeFetchWorkspace: RemoteWorkspace?
     private var activeFetchLiveUrl: URL?
     private var hasAttemptedAccountMismatchRecovery = false
-    private var didStartInitialProbeOnLoad = false
+    private var latestProbeTopEmail: String?
+    private var latestProbeTopSessionIndex: String?
+    private var lastSyncStartedAt: Date?
+    private var lastInteractiveCaptureAt: Date?
+    private var lastSyncAccountKey: String = ""
     private var collectedFrameDiags: [String] = []
     private var timeoutTask: Task<Void, Never>?
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
 
     private let cacheStorageKey = "ag_usage_quota_snapshots_v1"
     private let learnedLabelsStorageKey = "ag_usage_learned_labels_v1"
-    private let staleThresholdSeconds: TimeInterval = 45.0
 
     private var learnedMenuLabels: [String] {
         UserDefaults.standard.stringArray(forKey: learnedLabelsStorageKey) ?? []
@@ -308,7 +543,11 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private func loadCache() {
         guard let data = UserDefaults.standard.data(forKey: cacheStorageKey),
               let dict = try? JSONDecoder().decode([String: UsageQuotaSnapshot].self, from: data) else { return }
-        self.cachedSnapshots = dict
+        var localized: [String: UsageQuotaSnapshot] = [:]
+        for (k, v) in dict {
+            localized[k] = UsageVietnameseLocalizer.localize(v)
+        }
+        self.cachedSnapshots = localized
     }
 
     private func saveCache() {
@@ -344,33 +583,60 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     // MARK: - Public Lifecycle Triggers
+    func updateTopFrameAccountContext(email: String?, sessionIndex: String?) {
+        if let e = email?.trimmingCharacters(in: .whitespacesAndNewlines), !e.isEmpty {
+            latestProbeTopEmail = e
+        }
+        if let idx = sessionIndex?.trimmingCharacters(in: .whitespacesAndNewlines), !idx.isEmpty {
+            latestProbeTopSessionIndex = idx
+        }
+    }
+
     func activeContextDidChange(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceRefreshIfVisibleTab: AppTab) {
         let key = accountKey(for: workspace)
-        currentSnapshot = cachedSnapshots[key]
+        currentSnapshot = cachedSnapshots[key].map { UsageVietnameseLocalizer.localize($0) }
         if forceRefreshIfVisibleTab == .usage {
-            onUsageTabSelected(workspace: workspace, liveUrl: liveUrl)
+            onUsageTabSelected(workspace: workspace, liveUrl: liveUrl, trigger: .contextChange)
         } else if currentSnapshot != nil {
             syncState = .loaded
         }
     }
 
-    func onUsageTabSelected(workspace: RemoteWorkspace?, liveUrl: URL? = nil) {
+    func onUsageTabSelected(workspace: RemoteWorkspace?, liveUrl: URL? = nil, trigger: UsageTabTriggerSource = .tabSwitch) {
         let key = accountKey(for: workspace)
-        let cached = cachedSnapshots[key]
+        let cached = cachedSnapshots[key].map { UsageVietnameseLocalizer.localize($0) }
         currentSnapshot = cached
 
+        let now = Date()
         if syncState.isLoading {
-            return
-        }
-
-        if let snap = cached {
-            syncState = .loaded
-            let age = Date().timeIntervalSince(snap.fetchedAt)
-            if age < staleThresholdSeconds {
+            if key == lastSyncAccountKey {
                 return
             }
         }
 
+        // Prevent duplicate SwiftUI (.onChange + .onAppear) firing simultaneously for the same tab tap
+        if let lastStart = lastSyncStartedAt,
+           key == lastSyncAccountKey,
+           now.timeIntervalSince(lastStart) < 1.8,
+           trigger != .manual {
+            return
+        }
+
+        // Do not overwrite an immediate manual interactive sheet capture when sheet dismisses
+        if trigger == .viewAppear,
+           let lastInteractive = lastInteractiveCaptureAt,
+           now.timeIntervalSince(lastInteractive) < 5.0 {
+            if currentSnapshot != nil {
+                syncState = .loaded
+            }
+            return
+        }
+
+        if let _ = cached {
+            syncState = .loaded
+        }
+
+        // Every time user opens the Hạn Mức tab, run the hidden live-web sync engine and reload upon capture
         refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
     }
 
@@ -384,31 +650,27 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     func refreshUsage(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceReload: Bool = true) {
+        let key = accountKey(for: workspace)
         activeFetchWorkspace = workspace
         activeFetchLiveUrl = liveUrl
         hasAttemptedAccountMismatchRecovery = false
-        didStartInitialProbeOnLoad = false
+        latestProbeTopEmail = nil
+        latestProbeTopSessionIndex = nil
         collectedFrameDiags = []
+        lastSyncStartedAt = Date()
+        lastSyncAccountKey = key
 
-        let key = accountKey(for: workspace)
         if let cached = cachedSnapshots[key] {
-            currentSnapshot = cached
+            currentSnapshot = UsageVietnameseLocalizer.localize(cached)
         }
 
-        syncState = .loading("Đang kết nối phiên Antigravity nền...")
+        syncState = .loading("Đang đồng bộ trực tiếp trên web (ẩn)...")
         lastDiagnostics = nil
         scheduleFetchTimeout()
 
-        let wv = ensureProbeWebView()
+        let wv = recreateProbeWebView()
         let url = effectiveProbeUrl(for: workspace, liveUrl: liveUrl)
-
-        if forceReload || wv.url == nil {
-            wv.load(URLRequest(url: url))
-        } else {
-            didStartInitialProbeOnLoad = true
-            syncState = .loading("Đang mở bảng Usage tự động...")
-            wv.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(true);", completionHandler: nil)
-        }
+        wv.load(URLRequest(url: url))
     }
 
     private func completePendingContinuations() {
@@ -422,14 +684,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private func scheduleFetchTimeout() {
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 24_000_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard !Task.isCancelled, let self = self else { return }
             guard self.syncState.isLoading else { return }
 
             if let wv = self.probeWebView {
                 self.collectedFrameDiags = []
                 wv.evaluateJavaScript("window.__agRequestAllFramesDiag && window.__agRequestAllFramesDiag();", completionHandler: nil)
-                try? await Task.sleep(nanoseconds: 450_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, self.syncState.isLoading else { return }
 
                 if !self.collectedFrameDiags.isEmpty {
@@ -438,15 +700,18 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     self.lastDiagnostics = "URL=\(wv.url?.absoluteString ?? "nil") | no-diag-frame"
                 }
             }
-            self.syncState = .error("Chưa tự động mở được bảng Usage. Nhấn \"Mở Usage Gốc\" để hệ thống tự đồng bộ ngay khi bạn mở Usage.")
+            self.teardownProbeWebView()
+            self.syncState = .error("Chưa tự động mở được bảng Usage ngầm. Nhấn \"Mở Web Gốc\" để đồng bộ trực tiếp một lần.")
             self.completePendingContinuations()
         }
     }
 
     // MARK: - Ingest Parsed Payload (from Probe, Interactive Sheet, or Live Workspace Tab)
     func ingestRawPayload(_ body: [String: Any], workspace: RemoteWorkspace?, source: String) {
-        let detectedEmail = (body["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detectedSessionIdx = (body["sessionIndex"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPayloadEmail = (body["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPayloadSessionIdx = (body["sessionIndex"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detectedEmail = (rawPayloadEmail?.isEmpty == false) ? rawPayloadEmail : (source == "probe" ? latestProbeTopEmail : nil)
+        let detectedSessionIdx = (rawPayloadSessionIdx?.isEmpty == false) ? rawPayloadSessionIdx : (source == "probe" ? latestProbeTopSessionIndex : nil)
 
         if source == "probe",
            let ws = workspace ?? activeFetchWorkspace,
@@ -458,7 +723,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
            actualEmail.lowercased() != expectedEmail.lowercased() {
             if !hasAttemptedAccountMismatchRecovery, let wv = probeWebView {
                 hasAttemptedAccountMismatchRecovery = true
-                didStartInitialProbeOnLoad = false
                 syncState = .loading("Đang đồng bộ đúng tài khoản \(expectedEmail)...")
                 let baseContinue = WorkspaceStore.shared.cleanContinueTargetUrl(from: effectiveProbeUrl(for: ws, liveUrl: activeFetchLiveUrl).absoluteString)
                 var chooser = URLComponents(string: "https://accounts.google.com/AccountChooser")
@@ -520,7 +784,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         let planSubtitle = (snapshotDict["planSubtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let upgradeLabel = (snapshotDict["upgradeLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let snapshot = UsageQuotaSnapshot(
+        let rawSnapshot = UsageQuotaSnapshot(
             accountKey: resolvedKey,
             accountEmail: resolvedEmail,
             sessionIndex: resolvedSessionIdx,
@@ -532,26 +796,42 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             fetchedAt: Date(),
             source: source
         )
+        let localizedSnapshot = UsageVietnameseLocalizer.localize(rawSnapshot)
 
-        cachedSnapshots[resolvedKey] = snapshot
+        cachedSnapshots[resolvedKey] = localizedSnapshot
         if let targetWs {
             let wsFallbackKey = accountKey(for: targetWs)
-            cachedSnapshots[wsFallbackKey] = snapshot
+            cachedSnapshots[wsFallbackKey] = localizedSnapshot
         }
         saveCache()
 
+        if source == "interactive" {
+            lastInteractiveCaptureAt = Date()
+        }
+
         timeoutTask?.cancel()
-        currentSnapshot = snapshot
+        if source == "probe" || source == "interactive" {
+            teardownProbeWebView()
+        }
+        currentSnapshot = localizedSnapshot
         syncState = .loaded
         lastDiagnostics = nil
         completePendingContinuations()
     }
 
-    // MARK: - Background Probe WebView Setup
-    private func ensureProbeWebView() -> WKWebView {
-        if let existing = probeWebView {
-            return existing
-        }
+    // MARK: - Hidden Live-Web Sync Setup & Teardown
+    private func teardownProbeWebView() {
+        guard let existing = probeWebView else { return }
+        existing.stopLoading()
+        existing.navigationDelegate = nil
+        existing.uiDelegate = nil
+        existing.configuration.userContentController.removeScriptMessageHandler(forName: "antigravityUsage")
+        existing.removeFromSuperview()
+        probeWebView = nil
+    }
+
+    private func recreateProbeWebView() -> WKWebView {
+        teardownProbeWebView()
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -590,24 +870,24 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let host = webView.url?.host?.lowercased(), host.contains("accounts.google.") {
             timeoutTask?.cancel()
+            teardownProbeWebView()
             syncState = .loginRequired("Phiên Google đang yêu cầu xác nhận hoặc đăng nhập lại tài khoản.")
             completePendingContinuations()
             return
         }
 
-        let shouldReset = !didStartInitialProbeOnLoad
-        didStartInitialProbeOnLoad = true
-        if shouldReset {
-            syncState = .loading("Đang tìm và mở mục Usage...")
+        // Pass reset=false just like InteractiveUsageWebViewController so an already-active iframe probe is never interrupted
+        if syncState.isLoading {
+            syncState = .loading("Đang mở bảng Usage ẩn trên web...")
         }
-        let resetArg = shouldReset ? "true" : "false"
-        webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(\(resetArg));", completionHandler: nil)
+        webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(false);", completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let nsErr = error as NSError
         if nsErr.code == NSURLErrorCancelled { return }
         timeoutTask?.cancel()
+        teardownProbeWebView()
         syncState = .error("Không thể tải dữ liệu hạn mức: \(error.localizedDescription)")
         completePendingContinuations()
     }
@@ -616,6 +896,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         let nsErr = error as NSError
         if nsErr.code == NSURLErrorCancelled { return }
         timeoutTask?.cancel()
+        teardownProbeWebView()
         syncState = .error("Tải trang hạn mức gián đoạn: \(error.localizedDescription)")
         completePendingContinuations()
     }
@@ -626,6 +907,10 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
               let action = body["action"] as? String else { return }
 
         switch action {
+        case "usageAccountContext":
+            let topEmail = body["email"] as? String
+            let topIdx = body["sessionIndex"] as? String
+            updateTopFrameAccountContext(email: topEmail, sessionIndex: topIdx)
         case "usageSnapshotDetected":
             ingestRawPayload(body, workspace: activeFetchWorkspace, source: "probe")
         case "usageProgress":
@@ -640,10 +925,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
         case "usageLoginRequired":
             timeoutTask?.cancel()
+            teardownProbeWebView()
             syncState = .loginRequired("Phiên Google chưa đăng nhập hoặc cần xác nhận tài khoản.")
             completePendingContinuations()
         case "usageProbeFailed":
             timeoutTask?.cancel()
+            teardownProbeWebView()
             if let diag = body["diagnostics"] as? String, !diag.isEmpty {
                 if !collectedFrameDiags.contains(diag) {
                     collectedFrameDiags.append(diag)
@@ -743,9 +1030,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
             const LEARNED_LABELS = JSON.parse("\(escapedLearnedJson)");
             let userClickTrail = [];
+            let explorerTrail = [];
+            let userTookManualControl = false;
             try {
                 document.addEventListener('click', function(ev) {
                     if (!ev.isTrusted) return;
+                    userTookManualControl = true;
                     const t = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex]') : ev.target;
                     const raw = t ? (t.innerText || t.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim() : '';
                     if (raw && raw.length >= 2 && raw.length <= 40) {
@@ -886,8 +1176,37 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return { email: email, sessionIndex: sessionIndex };
             }
 
+            function findInteractiveRow(el, boundaryEl) {
+                let cur = el;
+                let fallbackCursorRow = null;
+                while (cur && cur !== boundaryEl && cur !== document.body && cur !== document.documentElement) {
+                    if (cur.matches && cur.matches('button, [role="button"], [role="menuitem"], [role="listitem"], [role="tab"], [role="option"], md-list-item, md-menu-item, a, li, [tabindex], [jsaction]')) {
+                        return cur;
+                    }
+                    try {
+                        const style = window.getComputedStyle(cur);
+                        const r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                        if (style && style.cursor === 'pointer' && r && r.width >= 90 && r.height >= 26 && r.height <= 110) {
+                            fallbackCursorRow = cur;
+                        } else if (!fallbackCursorRow && cur.tagName === 'DIV' && r && r.width >= 150 && r.height >= 32 && r.height <= 88) {
+                            const txtLen = ((cur.innerText || '').trim()).length;
+                            if (txtLen > 0 && txtLen <= 90) {
+                                fallbackCursorRow = cur;
+                            }
+                        }
+                    } catch(e) {}
+                    cur = parentOrShadowHost(cur);
+                }
+                return fallbackCursorRow || el;
+            }
+
             function simulateTap(el) {
                 if (!el) return;
+                try {
+                    if (typeof el.scrollIntoView === 'function') {
+                        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                    }
+                } catch(e) {}
                 try {
                     const r = el.getBoundingClientRect();
                     const cx = r.left + r.width / 2;
@@ -925,7 +1244,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     const d = dialogs[i];
                     if (!isVisible(d)) continue;
                     const txt = d.innerText || collectElementVisibleTextDeep(d);
-                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude|limit)/i.test(txt)) {
+                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude|limit|giới\\s+hạn|mô\\s+hình)/i.test(txt)) {
                         return d;
                     }
                 }
@@ -934,7 +1253,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 let anchorEl = null;
                 for (let i = 0; i < tNodes.length; i++) {
                     const v = (tNodes[i].nodeValue || '').trim();
-                    if (/^(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude\\s+and\\s+gpt)/i.test(v)) {
+                    if (/^(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude\\s+and\\s+gpt|giới\\s+hạn\\s+(tuần|5\\s*giờ)|các\\s+mô\\s+hình)/i.test(v)) {
                         const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
                         if (parent && isVisible(parent) && !closestDeep(parent, 'textarea, [contenteditable="true"], pre, code')) {
                             anchorEl = parent;
@@ -948,7 +1267,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 let best = null;
                 while (cur && cur !== document.body && cur !== document.documentElement) {
                     const txt = cur.innerText || collectElementVisibleTextDeep(cur);
-                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude)/i.test(txt)) {
+                    if (/\\d+\\s*%/.test(txt) && /(weekly\\s+limit|5h\\s+limit|gemini\\s+models|claude|giới\\s+hạn|mô\\s+hình)/i.test(txt)) {
                         best = cur;
                         if (txt.length <= 2200) {
                             const rect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
@@ -1050,14 +1369,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     if (!joined) continue;
 
                     const lower = joined.toLowerCase();
-                    if (lower === 'usage' || lower === '<' || lower === 'close' || lower === 'done') {
+                    if (lower === 'usage' || lower === 'hạn mức' || lower === '<' || lower === 'close' || lower === 'done' || lower === 'đóng') {
                         continue;
                     }
 
-                    if (/\\bupgrade\\s+to\\b/i.test(joined)) {
+                    if (/\\bupgrade\\s+to\\b|nâng\\s+cấp\\s+lên/i.test(joined)) {
                         const filtered = [];
                         for (let c = 0; c < chunks.length; c++) {
-                            if (/upgrade\\s+to/i.test(chunks[c])) {
+                            if (/upgrade\\s+to|nâng\\s+cấp\\s+lên/i.test(chunks[c])) {
                                 upgradeLabel = chunks[c];
                             } else {
                                 filtered.push(chunks[c]);
@@ -1069,17 +1388,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    if (/^google\\s+(ai|one)\\b/i.test(joined) || /^(ai\\s+pro|ai\\s+ultra|ai\\s+plus|free\\s+plan)$/i.test(joined)) {
+                    if (/^google\\s+(ai|one)\\b/i.test(joined) || /^(ai\\s+pro|ai\\s+ultra|ai\\s+plus|free\\s+plan|gói\\s+miễn\\s+phí)$/i.test(joined)) {
                         planName = joined;
                         continue;
                     }
 
-                    if (/^higher\\s+limits\\b/i.test(joined)) {
+                    if (/^(higher\\s+limits|hạn\\s+mức\\s+cao\\s+hơn)\\b/i.test(joined)) {
                         planSubtitle = joined;
                         continue;
                     }
 
-                    if (/^resets?\\s+in\\b/i.test(joined)) {
+                    if (/^(resets?\\s+in|đặt\\s+lại\\s+sau|đặt\\s+lại\\s+lúc|sắp\\s+đặt\\s+lại)\\b/i.test(joined)) {
                         if (lastMetric && !lastMetric.resetText) {
                             lastMetric.resetText = joined;
                         } else if (pendingLabelMetric && !pendingLabelMetric.resetText) {
@@ -1088,8 +1407,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    const pctMatch = joined.match(/(\\d{1,3})\\s*%\\s*(?:left|remaining|còn)?/i);
-                    const hasLimitWord = /\\b(?:weekly|daily|monthly|hourly|\\d+h)\\s+limit\\b|\\blimit\\b/i.test(joined);
+                    const pctMatch = joined.match(/(?:còn(?:\\s+lại)?\\s*)?(\\d{1,3})\\s*%\\s*(?:left|remaining|còn(?:\\s+lại)?)?/i);
+                    const hasLimitWord = /\\b(?:weekly|daily|monthly|hourly|\\d+h|\\d+d)\\s+limit\\b|\\blimit\\b|giới\\s+hạn/i.test(joined);
 
                     if (pctMatch && hasLimitWord) {
                         const pctVal = parseInt(pctMatch[1], 10);
@@ -1123,7 +1442,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    if (!pctMatch && joined.length >= 3 && joined.length <= 48 && !/^resets?/i.test(joined)) {
+                    if (!pctMatch && joined.length >= 3 && joined.length <= 48 && !/^(resets?|đặt\\s+lại)/i.test(joined)) {
                         if (pendingLabelMetric && pendingLabelMetric.percentLeft < 0) {
                             pendingLabelMetric = null;
                         }
@@ -1147,16 +1466,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 };
             }
 
-            function findUsageButtonElement() {
-                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
+            function findUsageButtonElement(rootScope) {
+                const scopeEl = rootScope || document.body || document.documentElement;
+                const tNodes = collectTextNodesDeep(scopeEl);
                 for (let i = tNodes.length - 1; i >= 0; i--) {
                     const v = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (!v || v.length > 42) continue;
+                    if (!v || v.length > 48) continue;
 
                     const matchesLearned = LEARNED_LABELS.some(function(lbl) {
                         return lbl.toLowerCase() === v.toLowerCase();
                     });
-                    const matchesUsageKeyword = (/\\b(usage|quota|ai\\s*usage|model\\s*usage|plan\\s*&\\s*usage|usage\\s*&\\s*limits|usage\\s*&\\s*quota|subscription\\s*&\\s*usage)\\b|hạn\\s*mức/i.test(v));
+                    const matchesUsageKeyword = (/\\b(usage|view\\s*usage|check\\s*usage|quota|ai\\s*usage|model\\s*usage|plan\\s*(?:&|and)?\\s*usage|usage\\s*(?:&|and)?\\s*limits?|usage\\s*(?:&|and)?\\s*quota|subscription\\s*(?:&|and)?\\s*usage|ai\\s*credits?)\\b|hạn\\s*mức|xem\\s*hạn\\s*mức/i.test(v));
 
                     if (matchesLearned || matchesUsageKeyword) {
                         const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
@@ -1166,30 +1486,29 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         const r = parent.getBoundingClientRect();
                         if (r.width < 10 || r.height < 8) continue;
 
-                        // Skip "< Usage" heading at top of sheet or "Give Feedback"
-                        if (/feedback/i.test(v)) continue;
+                        if (/feedback|higher\\s+limits|upgrade/i.test(v)) continue;
                         const headerCheck = parentOrShadowHost(parent);
                         if (headerCheck) {
                             const ht = (headerCheck.innerText || '').trim();
-                            if (/^[<\\u2039\\u2190]?\\s*usage$/i.test(ht) && headerCheck.querySelector('svg, button')) {
+                            if (/^[<\\u2039\\u2190]?\\s*(usage|hạn mức)$/i.test(ht) && headerCheck.querySelector('svg, button')) {
                                 const prevBtn = headerCheck.querySelector('button');
-                                if (prevBtn && (prevBtn.innerText || '').indexOf('Usage') === -1) {
+                                if (prevBtn && (prevBtn.innerText || '').toLowerCase().indexOf('usage') === -1) {
                                     continue;
                                 }
                             }
                         }
 
-                        const clickable = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], [role="option"], md-list-item, md-menu-item, li, a, [tabindex], [jsaction]') || parent;
+                        const clickable = findInteractiveRow(parent, scopeEl);
                         if (clickable && isVisible(clickable)) {
-                            return clickable;
+                            return { el: clickable, label: v };
                         }
                     }
                 }
 
-                const ariaCandidates = collectElementsDeep(document, '[aria-label*="Usage" i], [title*="Usage" i], [data-testid*="usage" i]');
+                const ariaCandidates = collectElementsDeep(scopeEl, '[aria-label*="Usage" i], [title*="Usage" i], [data-testid*="usage" i]');
                 for (let i = ariaCandidates.length - 1; i >= 0; i--) {
                     const el = ariaCandidates[i];
-                    if (isVisible(el)) return el;
+                    if (isVisible(el)) return { el: el, label: el.getAttribute('aria-label') || 'Usage' };
                 }
                 return null;
             }
@@ -1198,15 +1517,20 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog').filter(isVisible);
             }
 
-            function isSettingsDialogOpen() {
-                const dialogs = getOpenDialogs();
-                for (let i = dialogs.length - 1; i >= 0; i--) {
-                    const txt = (dialogs[i].innerText || collectElementVisibleTextDeep(dialogs[i])).toLowerCase();
-                    if (txt.indexOf('general') !== -1 || txt.indexOf('appearance') !== -1 || txt.indexOf('notifications') !== -1 || txt.indexOf('models') !== -1 || txt.indexOf('settings') !== -1) {
-                        return dialogs[i];
-                    }
+            const ROOT_SETTINGS_KEYWORDS = [
+                'general', 'application', 'appearance', 'shortcuts',
+                'notifications', 'models', 'browser', 'give feedback',
+                'chung', 'ứng dụng', 'giao diện', 'phím tắt', 'thông báo', 'mô hình'
+            ];
+
+            function isRootSettingsMenu(dlg) {
+                if (!dlg) return false;
+                const txt = (dlg.innerText || collectElementVisibleTextDeep(dlg)).toLowerCase();
+                let hits = 0;
+                for (let i = 0; i < ROOT_SETTINGS_KEYWORDS.length; i++) {
+                    if (txt.indexOf(ROOT_SETTINGS_KEYWORDS[i]) !== -1) hits++;
                 }
-                return null;
+                return hits >= 3;
             }
 
             function scrollDialogContainers(dlg) {
@@ -1234,45 +1558,46 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
                 for (let i = 0; i < tNodes.length; i++) {
                     const text = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (!text || text.length < 2 || text.length > 48) continue;
+                    if (!text || text.length < 2 || text.length > 52) continue;
                     const lower = text.toLowerCase();
                     if (triedMap[lower] || seenLabels.has(lower)) continue;
 
                     const parent = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
                     if (!parent || !isVisible(parent)) continue;
-                    if (closestDeep(parent, 'textarea, input, h1, h2')) continue;
+                    if (closestDeep(parent, 'textarea, input')) continue;
 
-                    // Skip obvious non-quota sections
-                    if (/^(settings|general|application|appearance|shortcuts|notifications|browser|give feedback|close|done|sign out|<)$/i.test(lower)) {
+                    if (/^(settings|cài đặt|give feedback|phản hồi|close|done|đóng|sign out|đăng xuất|<|x|cancel|hủy)$/i.test(lower)) {
                         continue;
                     }
 
+                    const target = findInteractiveRow(parent, dlg);
+                    if (!target || !isVisible(target) || target === dlg) continue;
+                    const cr = target.getBoundingClientRect();
+                    if (cr.width < 90 || cr.height < 22 || cr.height > 120) continue;
+
                     let priority = 0;
                     if (LEARNED_LABELS.some(function(l) { return l.toLowerCase() === lower; })) {
+                        priority = 400;
+                    } else if (/\\b(usage|quota|credits?)\\b|hạn\\s*mức/i.test(lower)) {
                         priority = 300;
-                    } else if (/\\b(usage|quota)\\b/i.test(lower)) {
-                        priority = 250;
-                    } else if (/^models$/i.test(lower)) {
-                        priority = 150;
-                    } else if (/google\\s*ai|ai\\s*pro|ai\\s*ultra|plan|subscription|billing|account|@/i.test(lower)) {
+                    } else if (/google\\s*ai|ai\\s*pro|ai\\s*ultra|ai\\s*plus|plan|subscription|billing|account|@/i.test(lower)) {
+                        priority = 240;
+                    } else if (/^models$|^mô hình$/i.test(lower)) {
+                        priority = 200;
+                    } else if (/^(application|general|ứng dụng|chung)$/i.test(lower)) {
                         priority = 120;
-                    } else {
-                        // Also check user profile / trailing row (like "Giàu Lê" at bottom of Settings)
-                        const clickableParent = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], a, [tabindex], [jsaction]');
-                        if (clickableParent) {
-                            const cr = clickableParent.getBoundingClientRect();
-                            if (cr.width >= 150 && cr.top >= 120) {
-                                priority = 40;
-                            }
+                    } else if (!/^(appearance|shortcuts|notifications|browser|giao diện|phím tắt|thông báo)$/i.test(lower)) {
+                        // Profile / User name row at bottom of Settings (e.g. "Giàu Lê")
+                        if (cr.width >= 130 && cr.top >= 100) {
+                            priority = 230;
                         }
+                    } else {
+                        priority = 40;
                     }
 
                     if (priority > 0) {
-                        const target = closestDeep(parent, 'button, [role="button"], [role="menuitem"], [role="listitem"], a, li, [tabindex], [jsaction]') || parent;
-                        if (target && isVisible(target)) {
-                            seenLabels.add(lower);
-                            picks.push({ el: target, key: lower, label: text, priority: priority });
-                        }
+                        seenLabels.add(lower);
+                        picks.push({ el: target, inner: parent, key: lower, label: text, priority: priority });
                     }
                 }
 
@@ -1282,14 +1607,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
             function findDialogBackButton(dlg) {
                 if (!dlg) return null;
-                const btns = collectElementsDeep(dlg, 'button, [role="button"], md-icon-button');
+                const btns = collectElementsDeep(dlg, 'button, [role="button"], md-icon-button, svg');
                 for (let i = 0; i < btns.length; i++) {
                     const b = btns[i];
                     if (!isVisible(b)) continue;
                     const r = b.getBoundingClientRect();
-                    if (r.top <= 160 && r.left <= 95 && r.width <= 64) {
-                        const aria = (b.getAttribute('aria-label') || b.innerText || '').toLowerCase();
-                        if (/close|đóng|x/i.test(aria) && !/back|chevron|arrow/i.test(aria)) continue;
+                    if (r.top >= 0 && r.top <= 180 && r.left <= 95 && r.width >= 10 && r.width <= 72 && r.height >= 10 && r.height <= 72) {
+                        const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').toLowerCase();
+                        if (/close|đóng|dismiss/i.test(aria) && !/back|chevron|arrow/i.test(aria)) continue;
+                        if (b.tagName && b.tagName.toLowerCase() === 'svg') {
+                            return findInteractiveRow(b, dlg) || parentOrShadowHost(b) || b;
+                        }
                         return b;
                     }
                 }
@@ -1303,7 +1631,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     if (!isVisible(d)) continue;
                     const t = (d.innerText || collectElementVisibleTextDeep(d)).trim();
                     const firstLine = (t.split(/\\r?\\n/)[0] || '').trim().toLowerCase();
-                    if ((firstLine === 'usage' || /^<\\s*usage$/i.test(firstLine)) &&
+                    if ((firstLine === 'usage' || firstLine === 'hạn mức' || /^<\\s*(usage|hạn mức)$/i.test(firstLine)) &&
                         !/(customizations|theme|language|dark mode|sign out)/i.test(t)) {
                         return true;
                     }
@@ -1456,9 +1784,19 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
             let dialogScrollCount = 0;
+            let subScrollDone = false;
             let triedSubmenuMap = {};
             let subMenuOpenedAt = 0;
+            let backClickedAt = 0;
+            let rootReopenCount = 0;
             let lastEmittedHash = '';
+
+            if (isTopFrame) {
+                const topAcct = readAccount();
+                if (topAcct.email || topAcct.sessionIndex) {
+                    postMsg({ action: 'usageAccountContext', email: topAcct.email, sessionIndex: topAcct.sessionIndex });
+                }
+            }
 
             function emitIfSnapshotReady(force) {
                 const snap = extractUsageSnapshot();
@@ -1467,11 +1805,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 const hash = JSON.stringify(snap) + '|' + acct.email + '|' + acct.sessionIndex;
                 if (!force && hash === lastEmittedHash) return true;
                 lastEmittedHash = hash;
+                const combinedTrail = userClickTrail.length > 0 ? userClickTrail : explorerTrail;
                 postMsg({
                     action: 'usageSnapshotDetected',
                     email: acct.email,
                     sessionIndex: acct.sessionIndex,
-                    clickTrail: userClickTrail,
+                    clickTrail: combinedTrail,
                     snapshot: snap
                 });
                 stopProbe();
@@ -1489,27 +1828,46 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             function probeTick() {
                 if (!probeActive) return;
 
-                if (isTopFrame && host.indexOf('accounts.google.') !== -1) {
-                    postMsg({ action: 'usageLoginRequired' });
-                    stopProbe();
-                    return;
+                if (isTopFrame) {
+                    const topAcct = readAccount();
+                    if (topAcct.email || topAcct.sessionIndex) {
+                        postMsg({ action: 'usageAccountContext', email: topAcct.email, sessionIndex: topAcct.sessionIndex });
+                    }
+                    if (host.indexOf('accounts.google.') !== -1) {
+                        postMsg({ action: 'usageLoginRequired' });
+                        stopProbe();
+                        return;
+                    }
+                    if (document.querySelectorAll('iframe').length > 0) {
+                        return;
+                    }
                 }
 
                 if (emitIfSnapshotReady(false)) {
                     return;
                 }
 
-                const now = Date.now();
-
-                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 4200) {
+                // If user manually taps inside Interactive Sheet, pause auto-clicks and let MutationObserver capture passively
+                if (userTookManualControl) {
                     return;
                 }
 
-                const usageBtn = findUsageButtonElement();
-                if (usageBtn) {
+                const now = Date.now();
+
+                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 2600) {
+                    return;
+                }
+                if (backClickedAt > 0 && (now - backClickedAt) < 850) {
+                    return;
+                }
+
+                const usagePick = findUsageButtonElement(null);
+                if (usagePick && usagePick.el && !triedSubmenuMap['__usage_' + usagePick.label.toLowerCase()]) {
+                    triedSubmenuMap['__usage_' + usagePick.label.toLowerCase()] = true;
+                    if (usagePick.label) explorerTrail.push(usagePick.label);
                     clickedUsageAt = now;
                     postMsg({ action: 'usageProgress', message: 'Đang mở chi tiết Usage...' });
-                    simulateTap(usageBtn);
+                    simulateTap(usagePick.el);
                     return;
                 }
 
@@ -1518,67 +1876,95 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < 1100) {
-                    return;
-                }
+                const openDialogs = getOpenDialogs();
+                const topDlg = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null;
 
-                const openSettingsDlg = isSettingsDialogOpen();
-                if (openSettingsDlg) {
-                    // 1. Scroll down inside Settings sheet to reveal any rows below fold (e.g. Usage below Giàu Lê)
+                if (topDlg && isRootSettingsMenu(topDlg)) {
+                    subScrollDone = false;
+                    // 1. Scroll down inside Root Settings menu in case Usage lives below fold
                     if (dialogScrollCount < 2) {
                         dialogScrollCount++;
-                        if (scrollDialogContainers(openSettingsDlg)) {
+                        if (scrollDialogContainers(topDlg)) {
                             postMsg({ action: 'usageProgress', message: 'Đang cuộn tìm mục Usage...' });
                             return;
                         }
                     }
 
-                    // 2. Explore submenus inside Settings (Models, Account/Profile/Plan, Learned)
-                    const subPicks = findSubmenuCandidatesInDialog(openSettingsDlg, triedSubmenuMap);
-                    if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 4) {
+                    // 2. Try highest-priority untested Settings menu item (Learned -> Account/Giàu Lê -> Models -> Application/General -> others)
+                    const subPicks = findSubmenuCandidatesInDialog(topDlg, triedSubmenuMap);
+                    if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 8) {
                         const pick = subPicks[0];
                         triedSubmenuMap[pick.key] = true;
+                        if (pick.label) explorerTrail.push(pick.label);
                         subMenuOpenedAt = now;
+                        subScrollDone = false;
                         postMsg({ action: 'usageProgress', message: 'Đang kiểm tra mục ' + pick.label + '...' });
                         simulateTap(pick.el);
+                        if (pick.inner && pick.inner !== pick.el) {
+                            setTimeout(function() {
+                                if (probeActive && !emitIfSnapshotReady(false) && isRootSettingsMenu(topDlg)) {
+                                    simulateTap(pick.inner);
+                                }
+                            }, 180);
+                        }
                         return;
                     }
-                } else if (subMenuOpenedAt > 0 && Object.keys(triedSubmenuMap).length < 4) {
-                    // We entered a sub-page of Settings (e.g. Models) that had neither Usage nor % left -> go back
-                    const anyDlg = getOpenDialogs().slice(-1)[0];
-                    const backBtn = findDialogBackButton(anyDlg);
-                    if (backBtn) {
-                        subMenuOpenedAt = now;
+                } else if (topDlg) {
+                    // Inside a Settings sub-page (e.g. < Models, < Giàu Lê, < Application)
+                    if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < 1500) {
+                        return;
+                    }
+                    if (!subScrollDone) {
+                        subScrollDone = true;
+                        if (scrollDialogContainers(topDlg)) {
+                            subMenuOpenedAt = now - 700;
+                            return;
+                        }
+                    }
+                    // Look for Back button "<" to return to Root Settings and inspect the next item
+                    const backBtn = findDialogBackButton(topDlg);
+                    if (backBtn && Object.keys(triedSubmenuMap).length < 8) {
+                        backClickedAt = now;
+                        if (explorerTrail.length > 0) explorerTrail.pop();
+                        postMsg({ action: 'usageProgress', message: 'Đang quay lại tìm mục Usage...' });
                         simulateTap(backBtn);
                         return;
                     }
-                }
-
-                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1100) {
+                    // Fallback Escape to close non-Usage dialog so loop can reopen Settings
+                    try {
+                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+                    } catch(e) {}
+                    clickedSettingsAt = 0;
                     return;
                 }
 
-                // Only click next top-bar icon if we have not exhausted Settings exploration
+                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1200) {
+                    return;
+                }
+
                 const candidates = inspectTopBarCandidates();
                 if (candidates.length === 0) {
                     return;
                 }
 
-                if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6 && !openSettingsDlg) {
-                    if (clickedSettingsAt > 0) {
-                        try {
-                            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
-                        } catch(e) {}
-                    }
+                // Reopen main Settings button if dialog unexpectedly closed while we still have untested candidates
+                if (!topDlg && triedCandidateIndex > 0 && rootReopenCount < 3 && Object.keys(triedSubmenuMap).length < 5) {
+                    rootReopenCount++;
+                    clickedSettingsAt = now;
+                    simulateTap(candidates[0].el);
+                    return;
+                }
+
+                if (triedCandidateIndex < candidates.length && triedCandidateIndex < 6 && !topDlg) {
                     const picked = candidates[triedCandidateIndex];
                     triedCandidateIndex++;
                     clickedSettingsAt = now;
                     dialogScrollCount = 0;
-                    triedSubmenuMap = {};
+                    subScrollDone = false;
                     subMenuOpenedAt = 0;
                     postMsg({ action: 'usageProgress', message: 'Đang mở cài đặt tài khoản...' });
                     simulateTap(picked.el);
-                } else if (!openSettingsDlg || Object.keys(triedSubmenuMap).length >= 1) {
+                } else {
                     const diagStr = collectFrameDiag();
                     if (isTopFrame && document.querySelectorAll('iframe').length > 0) {
                         stopProbe();
@@ -1586,7 +1972,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                     postMsg({
                         action: 'usageProbeFailed',
-                        message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Usage Gốc" để đồng bộ trực tiếp.',
+                        message: 'Chưa tự động mở được bảng Usage. Nhấn "Mở Web Gốc" để đồng bộ trực tiếp.',
                         diagnostics: diagStr
                     });
                     stopProbe();
@@ -1599,14 +1985,19 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     clickedSettingsAt = 0;
                     triedCandidateIndex = 0;
                     dialogScrollCount = 0;
+                    subScrollDone = false;
                     triedSubmenuMap = {};
+                    explorerTrail = [];
                     subMenuOpenedAt = 0;
+                    backClickedAt = 0;
+                    rootReopenCount = 0;
                     lastEmittedHash = '';
+                    userTookManualControl = false;
                 }
                 if (!emitIfSnapshotReady(true)) {
                     probeActive = true;
                     if (probeTimer) clearInterval(probeTimer);
-                    probeTimer = setInterval(probeTick, 380);
+                    probeTimer = setInterval(probeTick, 360);
                     probeTick();
                 }
             };

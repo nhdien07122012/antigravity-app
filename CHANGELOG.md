@@ -4,6 +4,25 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.5] - Build 42 - 2026-12-14
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Sửa cơ chế đồng bộ tab `Hạn Mức` để mỗi lần bấm vào tab `Hạn Mức` sẽ chạy công cụ "Xem & Đồng Bộ Trực Tiếp Trên Web" ở chế độ ẩn hoàn toàn, tự động cập nhật giao diện ngay khi tải thành công, đồng thời Việt hóa toàn bộ nội dung hiển thị hạn mức khi giao diện web Antigravity dùng tiếng Anh.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Cập nhật `onUsageTabSelected(...)` kích hoạt đồng bộ web ẩn mỗi khi chuyển vào tab `Hạn Mức` (bỏ qua ngưỡng trễ 45 giây cũ, chỉ gom trùng lặp `.onChange` + `.onAppear` trong `1.8s` và không ghi đè ngay sau sheet thủ công).
+    - Nâng cấp vòng đời đồng bộ nền (`recreateProbeWebView()` / `teardownProbeWebView()`, truyền `reset=false` trong `didFinish` như `InteractiveUsageWebViewController` để không ngắt probe iframe giữa chừng, ghi nhận `usageAccountContext` từ frame chính, và tự dọn WebView ẩn ngay khi lấy dữ liệu xong).
+    - Nâng cấp bộ khám phá DOM trong `Settings` (`findInteractiveRow`, phân biệt `isRootSettingsMenu`, duyệt tuần tự các mục con kể cả dòng tài khoản/gói cước kiểu `div` React và tự bấm quay lại `<` nếu vào nhầm mục con, ghi nhớ `explorerTrail` vào `learnedMenuLabels`).
+    - Bổ sung `UsageVietnameseLocalizer` tự động dịch sang tiếng Việt cho tên nhóm mô hình (`Các Mô Hình Gemini`, `Các Mô Hình Claude & GPT`), tên giới hạn (`Giới hạn tuần`, `Giới hạn 5 giờ`), thời gian đặt lại (`Đặt lại sau X ngày Y giờ`), thông tin gói (`Hạn mức cao hơn trên...`, `Nâng cấp lên...`, `Gói Miễn Phí`) trên cả snapshot mới và cache đã lưu.
+  - `ios/App/App/Sources/Views/UsageTabView.swift` & `LiquidGlassRootView.swift`: Truyền sự kiện `.tabSwitch`, Việt hóa `"Còn X%"` thay cho `"X% left"` và đồng bộ thông báo trạng thái đang tải ẩn.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.5 (Build 42)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.4] - Build 41 - 2026-12-12
 - **Commit:** `d58ee9c`
 - **GitHub Actions Run:** `48999596508` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
