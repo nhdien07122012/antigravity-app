@@ -1624,7 +1624,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
 
             function getOpenDialogs() {
-                const strict = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog, [data-radix-dialog-content]').filter(isVisible);
+                const strict = collectElementsDeep(document, '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, md-dialog, [data-radix-dialog-content]').filter(isVisible);
                 if (strict.length > 0) return strict;
 
                 // Fallback for CSS-only drawer/sheet without [role="dialog"]
@@ -1637,11 +1637,34 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     const style = window.getComputedStyle(p);
                     if (style.position !== 'fixed' && style.position !== 'absolute') continue;
                     const r = p.getBoundingClientRect();
-                    if (r.width >= vw * 0.75 && r.height >= vh * 0.55) {
-                        return [p];
+                    if (r.width >= vw * 0.75 && r.height >= vh * 0.45) {
+                        const visTxt = collectElementVisibleTextDeep(p);
+                        if (/(settings|general|models|usage|notifications|got it|download this site|account|appearance|shortcuts|cài đặt|hạn mức)/i.test(visTxt)) {
+                            return [p];
+                        }
                     }
                 }
                 return [];
+            }
+
+            function findInterstitialDismissButton(dlg) {
+                if (!dlg) return null;
+                const visibleTxt = collectElementVisibleTextDeep(dlg).replace(/\\s+/g, ' ').trim();
+                if (!visibleTxt || visibleTxt.length > 500) return null;
+                const isKnownBanner = /(download\\s+this\\s+site|enable\\s+notifications|get\\s+notified\\s+when\\s+the\\s+agent|welcome\\s+to|what'?s\\s+new|install\\s+app)/i.test(visibleTxt);
+                const candidates = collectElementsDeep(dlg, 'button, [role="button"], a');
+                for (let i = 0; i < candidates.length; i++) {
+                    const b = candidates[i];
+                    if (!isVisible(b)) continue;
+                    const lbl = (b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+                    if (!lbl || lbl.length > 28) continue;
+                    if (/^(got\\s*it|ok|okay|dismiss|skip|not\\s*now|maybe\\s*later|no\\s*thanks|continue|i\\s*understand|đã\\s*hiểu|đóng|bỏ\\s*qua)$/i.test(lbl)) {
+                        if (isKnownBanner || visibleTxt.length <= 260) {
+                            return { el: b, label: lbl, sig: visibleTxt.slice(0, 80) };
+                        }
+                    }
+                }
+                return null;
             }
 
             const ROOT_SETTINGS_KEYWORDS = [
@@ -1928,6 +1951,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let triedSubmenuMap = {};
             let subMenuOpenedAt = 0;
             let backClickedAt = 0;
+            let dismissedInterstitialAt = 0;
+            let dismissedSignatures = {};
+            let escSubCount = 0;
             let rootReopenCount = 0;
             let lastEmittedHash = '';
             let observedShadowRoots = new WeakSet();
@@ -1999,7 +2025,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         stopProbe(true);
                         return;
                     }
-                    if (document.querySelectorAll('iframe').length > 0) {
+                    // Outer antigravity.google host wraps the actual app inside a cross-origin iframe
+                    if (document.querySelectorAll('iframe').length > 0 || (host.indexOf('antigravity.google.') !== -1 && host.indexOf('usercontent') === -1)) {
                         return;
                     }
                 }
@@ -2019,6 +2046,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
                 if (backClickedAt > 0 && (now - backClickedAt) < 900) {
+                    return;
+                }
+                if (dismissedInterstitialAt > 0 && (now - dismissedInterstitialAt) < 850) {
                     return;
                 }
 
@@ -2041,7 +2071,21 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 const openDialogs = getOpenDialogs();
                 const topDlg = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null;
 
+                if (topDlg && !isRootSettingsMenu(topDlg) && !isUsageViewHeadingVisible()) {
+                    const dismissPick = findInterstitialDismissButton(topDlg);
+                    if (dismissPick && !dismissedSignatures[dismissPick.sig]) {
+                        dismissedSignatures[dismissPick.sig] = true;
+                        dismissedInterstitialAt = now;
+                        escSubCount = 0;
+                        pushTrace('dismiss:' + dismissPick.label);
+                        postMsg({ action: 'usageProgress', message: 'Đang đóng thông báo màn hình web...' });
+                        simulateTap(dismissPick.el);
+                        return;
+                    }
+                }
+
                 if (topDlg && isRootSettingsMenu(topDlg)) {
+                    escSubCount = 0;
                     subScrollDone = false;
                     // 1. Scroll down inside Root Settings menu in case Usage lives below fold
                     if (dialogScrollCount < 2) {
@@ -2069,12 +2113,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     // Exhausted all Settings menu items
                     pushTrace('root-exhausted');
                 } else if (topDlg) {
-                    // Inside a Settings sub-page (e.g. < Models, < Giàu Lê, < Application)
+                    // Inside a Settings sub-page (e.g. < Models, < Giàu Lê, < Application) OR unknown overlay
                     const waitMs = hasVisibleSpinner(topDlg) ? 4200 : 2400;
                     if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < waitMs) {
                         return;
                     }
-                    if (!subScrollDone) {
+                    if (!subScrollDone && Object.keys(triedSubmenuMap).length > 0) {
                         subScrollDone = true;
                         if (scrollDialogContainers(topDlg)) {
                             pushTrace('scroll-sub');
@@ -2086,18 +2130,30 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     const backBtn = findDialogBackButton(topDlg);
                     if (backBtn && Object.keys(triedSubmenuMap).length < 9) {
                         backClickedAt = now;
+                        escSubCount = 0;
                         if (explorerTrail.length > 0) explorerTrail.pop();
                         pushTrace('back');
                         postMsg({ action: 'usageProgress', message: 'Đang quay lại tìm mục Usage...' });
                         simulateTap(backBtn);
                         return;
                     }
-                    pushTrace('esc-sub');
-                    try {
-                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
-                    } catch(e) {}
-                    clickedSettingsAt = 0;
-                    return;
+                    if (escSubCount < 2) {
+                        escSubCount++;
+                        pushTrace('esc-sub');
+                        try {
+                            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+                        } catch(e) {}
+                        clickedSettingsAt = 0;
+                        return;
+                    }
+                    // Dismiss unknown blocking banner via close icon if Escape didn't close it
+                    const anyDismiss = findInterstitialDismissButton(topDlg);
+                    if (anyDismiss) {
+                        dismissedInterstitialAt = now;
+                        pushTrace('dismiss-any:' + anyDismiss.label);
+                        simulateTap(anyDismiss.el);
+                        return;
+                    }
                 }
 
                 if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1400) {
@@ -2160,6 +2216,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     navTrace = [];
                     subMenuOpenedAt = 0;
                     backClickedAt = 0;
+                    dismissedInterstitialAt = 0;
+                    dismissedSignatures = {};
+                    escSubCount = 0;
                     rootReopenCount = 0;
                     lastEmittedHash = '';
                     manualPauseUntil = 0;

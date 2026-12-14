@@ -4,6 +4,23 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.7] - Build 44 - 2026-12-14
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để lỗi hộp thoại popup `"Enable Notifications / Download this site as an app... Got it"` của web Antigravity chặn vòng lặp điều hướng ở trạng thái `esc-sub`, khiến cả đồng bộ ẩn lẫn "Xem & Đồng Bộ Trực Tiếp Trên Web" không mở được Settings -> Usage.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Bổ sung `findInterstitialDismissButton(dlg)` nhận diện và tự động bấm nút `"Got it"` / `"Dismiss"` / `"OK"` / `"Đã hiểu"` để đóng ngay các hộp thoại thông báo che màn hình (`Enable Notifications / Download this site as an app`) trước khi bấm `mobile-open-settings`.
+    - Giới hạn chặt `probeTick()` trên frame chính `antigravity.google` (`!usercontent`) để không đụng vòng lặp `esc-sub` vào wrapper ngoài trước khi iframe tải xong, và siết bộ lọc `getOpenDialogs()` fallback chỉ nhận panel thực sự chứa nội dung hộp thoại.
+    - Giới hạn `escSubCount < 2` để không lặp `Escape` vô hạn nếu gặp popup lạ.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.7 (Build 44)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.6] - Build 43 - 2026-12-14
 - **Commit:** `b989749`
 - **GitHub Actions Run:** `49205741234` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
