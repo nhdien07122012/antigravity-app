@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.5] - Build 42 - 2026-12-14
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `fe30395`
+- **GitHub Actions Run:** `49196573177` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Sửa cơ chế đồng bộ tab `Hạn Mức` để mỗi lần bấm vào tab `Hạn Mức` sẽ chạy công cụ "Xem & Đồng Bộ Trực Tiếp Trên Web" ở chế độ ẩn hoàn toàn, tự động cập nhật giao diện ngay khi tải thành công, đồng thời Việt hóa toàn bộ nội dung hiển thị hạn mức khi giao diện web Antigravity dùng tiếng Anh.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -18,7 +18,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.5 (Build 42)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert fe30395 --no-edit
   ```
 
 ---
