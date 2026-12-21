@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.8] - Build 45 - 2026-12-21
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `336bc3f`
+- **GitHub Actions Run:** `50794826809` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Rút ngắn mạnh thời gian đồng bộ hạn mức nhờ cơ chế giữ ấm `probeWebView` song song với tab `Không Gian` (tự động đồng bộ sau khi mở workspace và ngay sau khi kết thúc mỗi cuộc hội thoại, mở tab `Hạn Mức` hiển thị tức thì hoặc chỉ mất `~1–2 giây`), đồng thời Việt hóa triệt để mẫu câu tiếng Anh mới của Google Antigravity (`You have used some of your weekly limit...`, `Five Hour Limit Remaining`).
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
@@ -19,7 +19,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.8 (Build 45)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert 336bc3f --no-edit
   ```
 
 ---
