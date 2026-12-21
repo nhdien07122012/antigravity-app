@@ -1208,6 +1208,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             return "Đã hoàn thành phản hồi và tác vụ mới."
         }()
 
+        if !isTest {
+            UsageQuotaService.shared.notifyWorkspaceActivityCompleted(workspace: sourceWs, liveUrl: activeLiveWebUrl)
+        }
+
         let isAppActive = UIApplication.shared.applicationState == .active
         if isAppActive {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1445,6 +1449,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             wakeUpAndAutoSyncWebViews(timeAway: elapsed)
         } else {
             suppressNotifications(for: 2.0, resetWebViewWatcher: false)
+        }
+
+        if elapsed >= 15.0 {
+            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: activeLiveWebUrl, delaySeconds: 1.5)
         }
     }
 
@@ -1839,6 +1847,12 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
         if currentZoom != 1.0 {
             applyZoom(currentZoom, to: webView)
+        }
+
+        if webView === webViews[activeWorkspaceId],
+           let host = webView.url?.host?.lowercased(),
+           host.contains("antigravity.google.") {
+            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: webView.url, delaySeconds: 1.8)
         }
     }
 

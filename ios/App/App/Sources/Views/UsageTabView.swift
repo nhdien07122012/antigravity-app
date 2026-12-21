@@ -46,9 +46,15 @@ struct UsageTabView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
+                            usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: false)
+                        } label: {
+                            Label("Đồng Bộ Nhanh Hạn Mức", systemImage: "bolt.horizontal.circle")
+                        }
+
+                        Button {
                             usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
                         } label: {
-                            Label("Đồng Bộ Lại Dữ Liệu", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Tải Lại Đầy Đủ Từ Web", systemImage: "arrow.triangle.2.circlepath")
                         }
 
                         Button {
@@ -78,7 +84,7 @@ struct UsageTabView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
+                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: false)
                     } label: {
                         Text("Làm Mới")
                             .lineLimit(1)
@@ -131,9 +137,10 @@ struct UsageTabView: View {
                         if usageService.syncState.isLoading {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("Đang đồng bộ trực tiếp trên web (ẩn)...")
+                            Text("Đang đồng bộ hạn mức...")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         } else if let fetchedAt = snap?.fetchedAt {
                             Image(systemName: "clock")
                                 .font(.caption2)
@@ -267,7 +274,7 @@ struct UsageTabView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button {
-                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: true)
+                        usageService.refreshUsage(workspace: engine.activeWorkspace, liveUrl: engine.activeLiveWebUrl, forceReload: false)
                     } label: {
                         Label("Thử Lại", systemImage: "arrow.clockwise")
                             .font(.caption.weight(.semibold))

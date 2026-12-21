@@ -48,16 +48,71 @@ enum UsageVietnameseLocalizer {
         copy.groups = snapshot.groups.map { group in
             UsageModelGroup(
                 name: localizeGroupName(group.name),
-                metrics: group.metrics.map { metric in
-                    UsageLimitMetric(
-                        label: localizeMetricLabel(metric.label),
-                        percentLeft: metric.percentLeft,
-                        resetText: localizeResetText(metric.resetText)
-                    )
-                }
+                metrics: group.metrics.map { localizeMetric($0) }
             )
         }
         return copy
+    }
+
+    static func localizeMetric(_ metric: UsageLimitMetric) -> UsageLimitMetric {
+        let rawLabel = metric.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parsedLabel = rawLabel
+        var parsedReset = localizeResetText(metric.resetText)
+
+        // Match new Antigravity copy:
+        // "You have used some of your weekly limit, it will fully refresh in 6 days, 15 hours."
+        // "You have used some of your 5-hour limit, it will fully refresh in 3 hours, 22 minutes."
+        let sentencePattern = "^you\\s+have\\s+used\\s+(?:some|most|all|part|a\\s+portion|\\d+%)\\s+of\\s+your\\s+(.+?)\\s+limit(?:[,.;]?\\s*(?:and\\s+)?(?:it\\s+will\\s+)?(?:fully\\s+)?(?:refresh(?:es)?|reset(?:s)?)\\s+in\\s+(.+?))?\\.?$"
+        if let regex = try? NSRegularExpression(pattern: sentencePattern, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: rawLabel, range: NSRange(rawLabel.startIndex..., in: rawLabel)),
+           let windowRange = Range(match.range(at: 1), in: rawLabel) {
+            let windowPart = String(rawLabel[windowRange])
+            parsedLabel = localizeLimitWindow(windowPart)
+            if match.range(at: 2).location != NSNotFound,
+               let resetRange = Range(match.range(at: 2), in: rawLabel) {
+                let dur = localizeDuration(String(rawLabel[resetRange]))
+                if !dur.isEmpty {
+                    parsedReset = "Đặt lại sau \(dur)"
+                }
+            }
+        } else {
+            let noUsagePattern = "^you\\s+(?:have\\s+not|haven't)\\s+used\\s+(?:any\\s+of\\s+)?your\\s+(.+?)\\s+limit\\.?$"
+            if let regex = try? NSRegularExpression(pattern: noUsagePattern, options: [.caseInsensitive]),
+               let match = regex.firstMatch(in: rawLabel, range: NSRange(rawLabel.startIndex..., in: rawLabel)),
+               let windowRange = Range(match.range(at: 1), in: rawLabel) {
+                parsedLabel = localizeLimitWindow(String(rawLabel[windowRange]))
+            } else {
+                parsedLabel = localizeMetricLabel(rawLabel)
+            }
+        }
+
+        return UsageLimitMetric(
+            label: parsedLabel,
+            percentLeft: metric.percentLeft,
+            resetText: parsedReset
+        )
+    }
+
+    private static func normalizeEnglishWords(_ input: String) -> String {
+        var s = input
+        let wordNumbers: [(String, String)] = [
+            ("\\btwenty[- ]four\\b", "24"),
+            ("\\btwelve\\b", "12"),
+            ("\\beight\\b", "8"),
+            ("\\bseven\\b", "7"),
+            ("\\bsix\\b", "6"),
+            ("\\bfive\\b", "5"),
+            ("\\bfour\\b", "4"),
+            ("\\bthree\\b", "3"),
+            ("\\btwo\\b", "2"),
+            ("\\bone\\b", "1")
+        ]
+        for (pat, rep) in wordNumbers {
+            if let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
+                s = regex.stringByReplacingMatches(in: s, options: [], range: NSRange(s.startIndex..., in: s), withTemplate: rep)
+            }
+        }
+        return s
     }
 
     static func localizeGroupName(_ raw: String) -> String {
@@ -104,6 +159,13 @@ enum UsageVietnameseLocalizer {
             }
         }
 
+        // Normalize English number words ("Five Hour Limit Remaining" -> "5 Hour Limit")
+        trimmed = normalizeEnglishWords(trimmed)
+        if let remRegex = try? NSRegularExpression(pattern: "\\s+(?:remaining|left)$", options: [.caseInsensitive]) {
+            trimmed = remRegex.stringByReplacingMatches(in: trimmed, options: [], range: NSRange(trimmed.startIndex..., in: trimmed), withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         let lower = trimmed.lowercased()
         if lower == "weekly limit" { return "Giới hạn tuần" }
         if lower == "daily limit" { return "Giới hạn ngày" }
@@ -114,26 +176,26 @@ enum UsageVietnameseLocalizer {
         if lower == "token limit" { return "Giới hạn token" }
         if lower == "quota limit" || lower == "usage limit" { return "Giới hạn hạn mức" }
 
-        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*h(?:our(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*h(?:our(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let r = Range(match.range(at: 1), in: trimmed) {
             return "Giới hạn \(trimmed[r]) giờ"
         }
 
-        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*d(?:ay(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*d(?:ay(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let r = Range(match.range(at: 1), in: trimmed) {
             return "Giới hạn \(trimmed[r]) ngày"
         }
 
-        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*m(?:in(?:ute)?(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*m(?:in(?:ute)?(?:s)?)?\\s+limit$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let r = Range(match.range(at: 1), in: trimmed) {
             return "Giới hạn \(trimmed[r]) phút"
         }
 
         // Model + limit pattern: e.g. "Gemini 4 Carbon Medium Weekly limit" or "Gemini 4 Hydrogen Extra High 5h limit"
-        if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+(weekly|daily|monthly|hourly|session|\\d+\\s*h(?:our(?:s)?)?|\\d+\\s*d(?:ay(?:s)?)?|\\d+\\s*m(?:in(?:ute)?(?:s)?)?)\\s+limit$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^(.+?)\\s+(weekly|daily|monthly|hourly|session|\\d+\\s*[- ]?\\s*h(?:our(?:s)?)?|\\d+\\s*[- ]?\\s*d(?:ay(?:s)?)?|\\d+\\s*[- ]?\\s*m(?:in(?:ute)?(?:s)?)?)\\s+limit$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let modelRange = Range(match.range(at: 1), in: trimmed),
            let windowRange = Range(match.range(at: 2), in: trimmed) {
@@ -156,28 +218,29 @@ enum UsageVietnameseLocalizer {
     }
 
     private static func localizeLimitWindow(_ windowRaw: String) -> String {
-        let lower = windowRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower == "weekly" { return "Giới hạn tuần" }
-        if lower == "daily" { return "Giới hạn ngày" }
-        if lower == "monthly" { return "Giới hạn tháng" }
-        if lower == "hourly" { return "Giới hạn giờ" }
+        let normalized = normalizeEnglishWords(windowRaw.trimmingCharacters(in: .whitespacesAndNewlines))
+        let lower = normalized.lowercased()
+        if lower == "weekly" || lower == "week" { return "Giới hạn tuần" }
+        if lower == "daily" || lower == "day" { return "Giới hạn ngày" }
+        if lower == "monthly" || lower == "month" { return "Giới hạn tháng" }
+        if lower == "hourly" || lower == "hour" { return "Giới hạn giờ" }
         if lower == "session" { return "Giới hạn phiên" }
-        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*h(?:our(?:s)?)?$", options: [.caseInsensitive]),
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*h(?:our(?:s)?)?$", options: [.caseInsensitive]),
            let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
            let g = Range(m.range(at: 1), in: lower) {
             return "Giới hạn \(lower[g]) giờ"
         }
-        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*d(?:ay(?:s)?)?$", options: [.caseInsensitive]),
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*d(?:ay(?:s)?)?$", options: [.caseInsensitive]),
            let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
            let g = Range(m.range(at: 1), in: lower) {
             return "Giới hạn \(lower[g]) ngày"
         }
-        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*m(?:in(?:ute)?(?:s)?)?$", options: [.caseInsensitive]),
+        if let r = try? NSRegularExpression(pattern: "^(\\d+)\\s*[- ]?\\s*m(?:in(?:ute)?(?:s)?)?$", options: [.caseInsensitive]),
            let m = r.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
            let g = Range(m.range(at: 1), in: lower) {
             return "Giới hạn \(lower[g]) phút"
         }
-        return "Giới hạn \(windowRaw)"
+        return "Giới hạn \(normalized)"
     }
 
     static func localizeResetText(_ raw: String?) -> String? {
@@ -197,14 +260,14 @@ enum UsageVietnameseLocalizer {
         if lower == "resets today" { return "Đặt lại hôm nay" }
         if lower == "resets tomorrow" { return "Đặt lại vào ngày mai" }
 
-        if let regex = try? NSRegularExpression(pattern: "^resets?\\s+in\\s+(.+)$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^(?:(?:it\\s+will\\s+)?(?:fully\\s+)?refresh(?:es)?|resets?)\\s+in\\s+(.+?)\\.?$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let range = Range(match.range(at: 1), in: trimmed) {
             let durationRaw = String(trimmed[range])
             return "Đặt lại sau \(localizeDuration(durationRaw))"
         }
 
-        if let regex = try? NSRegularExpression(pattern: "^resets?\\s+at\\s+(.+)$", options: [.caseInsensitive]),
+        if let regex = try? NSRegularExpression(pattern: "^resets?\\s+at\\s+(.+?)\\.?$", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let range = Range(match.range(at: 1), in: trimmed) {
             return "Đặt lại lúc \(trimmed[range])"
@@ -214,7 +277,9 @@ enum UsageVietnameseLocalizer {
     }
 
     private static func localizeDuration(_ input: String) -> String {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = normalizeEnglishWords(input)
+            .replacingOccurrences(of: ",", with: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
         if text.lowercased().contains("less than") && text.lowercased().contains("minute") {
             return "chưa tới 1 phút"
         }
@@ -531,6 +596,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     @Published private(set) var lastDiagnostics: String?
 
     private var probeWebView: WKWebView?
+    private var warmAccountKey: String = ""
+    private var isProbePageReady: Bool = false
     private var cachedSnapshots: [String: UsageQuotaSnapshot] = [:]
     private var activeFetchWorkspace: RemoteWorkspace?
     private var activeFetchLiveUrl: URL?
@@ -538,10 +605,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     private var latestProbeTopEmail: String?
     private var latestProbeTopSessionIndex: String?
     private var lastSyncStartedAt: Date?
+    private var lastBackgroundWarmSyncAt: Date?
+    private var lastWorkspaceActivityAt: Date?
     private var lastInteractiveCaptureAt: Date?
     private var lastSyncAccountKey: String = ""
     private var collectedFrameDiags: [String] = []
     private var timeoutTask: Task<Void, Never>?
+    private var warmFallbackTask: Task<Void, Never>?
+    private var deferredWorkspaceSyncTask: Task<Void, Never>?
     private var refreshContinuations: [CheckedContinuation<Void, Never>] = []
 
     private let cacheStorageKey = "ag_usage_quota_snapshots_v1"
@@ -646,12 +717,48 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     func activeContextDidChange(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceRefreshIfVisibleTab: AppTab) {
         let key = accountKey(for: workspace)
+        if !warmAccountKey.isEmpty && warmAccountKey != key {
+            teardownProbeWebView()
+        }
         currentSnapshot = cachedSnapshots[key].map { UsageVietnameseLocalizer.localize($0) }
         if forceRefreshIfVisibleTab == .usage {
             onUsageTabSelected(workspace: workspace, liveUrl: liveUrl, trigger: .contextChange)
-        } else if currentSnapshot != nil {
-            syncState = .loaded
+        } else {
+            if currentSnapshot != nil {
+                syncState = .loaded
+            }
+            syncAlongsideWorkspaceIfNeeded(workspace: workspace, liveUrl: liveUrl, delaySeconds: 1.5)
         }
+    }
+
+    /// Runs a low-priority warm background sync right alongside the active Workspace tab so Usage is pre-synced before switching tabs.
+    func syncAlongsideWorkspaceIfNeeded(workspace: RemoteWorkspace?, liveUrl: URL? = nil, delaySeconds: TimeInterval = 1.6) {
+        let key = accountKey(for: workspace)
+        deferredWorkspaceSyncTask?.cancel()
+        deferredWorkspaceSyncTask = Task { @MainActor [weak self] in
+            if delaySeconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self = self else { return }
+            if self.syncState.isLoading && key == self.lastSyncAccountKey {
+                return
+            }
+            let now = Date()
+            if let lastBg = self.lastBackgroundWarmSyncAt,
+               key == self.lastSyncAccountKey,
+               now.timeIntervalSince(lastBg) < 20.0,
+               (self.lastWorkspaceActivityAt ?? .distantPast) <= (self.cachedSnapshots[key]?.fetchedAt ?? .distantPast) {
+                return
+            }
+            self.lastBackgroundWarmSyncAt = now
+            self.refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: false)
+        }
+    }
+
+    /// Called automatically whenever a conversation finishes in Workspace so updated quota is fetched quietly in parallel.
+    func notifyWorkspaceActivityCompleted(workspace: RemoteWorkspace?, liveUrl: URL? = nil) {
+        lastWorkspaceActivityAt = Date()
+        syncAlongsideWorkspaceIfNeeded(workspace: workspace, liveUrl: liveUrl, delaySeconds: 1.2)
     }
 
     func onUsageTabSelected(workspace: RemoteWorkspace?, liveUrl: URL? = nil, trigger: UsageTabTriggerSource = .tabSwitch) {
@@ -660,10 +767,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         currentSnapshot = cached
 
         let now = Date()
-        if syncState.isLoading {
-            if key == lastSyncAccountKey {
-                return
-            }
+        if syncState.isLoading && key == lastSyncAccountKey {
+            return
         }
 
         // Prevent duplicate SwiftUI (.onChange + .onAppear) firing simultaneously for the same tab tap
@@ -684,24 +789,30 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             return
         }
 
-        if let _ = cached {
+        if let snap = cached {
             syncState = .loaded
+            // If parallel Workspace sync already refreshed within the last 10s with no newer chat completion, display immediately at 0ms!
+            let age = now.timeIntervalSince(snap.fetchedAt)
+            let noNewerChat = (lastWorkspaceActivityAt ?? .distantPast) <= snap.fetchedAt
+            if trigger != .manual && age < 10.0 && noNewerChat && isProbePageReady && warmAccountKey == key {
+                return
+            }
         }
 
-        // Every time user opens the Hạn Mức tab, run the hidden live-web sync engine and reload upon capture
-        refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
+        // Fast warm refresh (~1-2s when probeWebView is already warm alongside Workspace tab; auto-falls back to full reload if needed)
+        refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: false)
     }
 
     func refreshUsageAsync(workspace: RemoteWorkspace?, liveUrl: URL? = nil) async {
         await withCheckedContinuation { continuation in
             refreshContinuations.append(continuation)
             if !syncState.isLoading {
-                refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
+                refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: false)
             }
         }
     }
 
-    func refreshUsage(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceReload: Bool = true) {
+    func refreshUsage(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceReload: Bool = false) {
         let key = accountKey(for: workspace)
         activeFetchWorkspace = workspace
         activeFetchLiveUrl = liveUrl
@@ -716,13 +827,57 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             currentSnapshot = UsageVietnameseLocalizer.localize(cached)
         }
 
-        syncState = .loading("Đang đồng bộ trực tiếp trên web (ẩn)...")
+        let canReuseWarm = !forceReload
+            && isProbePageReady
+            && warmAccountKey == key
+            && (probeWebView?.url?.host?.lowercased().contains("antigravity.google.") == true)
+
+        syncState = .loading("Đang đồng bộ hạn mức...")
         lastDiagnostics = nil
-        scheduleFetchTimeout()
+
+        if canReuseWarm, let wv = probeWebView {
+            warmFallbackTask?.cancel()
+            scheduleFetchTimeout(seconds: 26)
+            scheduleWarmFallback(workspace: workspace, liveUrl: liveUrl, expectedKey: key)
+
+            let labelsData = try? JSONSerialization.data(withJSONObject: learnedMenuLabels, options: [])
+            let labelsJson = labelsData.flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            let js = """
+            if (window.__agBroadcastUpdateLearnedLabels) { window.__agBroadcastUpdateLearnedLabels(\(labelsJson)); }
+            if (window.__agBroadcastUsageTrigger) { window.__agBroadcastUsageTrigger(true); }
+            """
+            wv.evaluateJavaScript(js) { [weak self] _, error in
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.syncState.isLoading, self.lastSyncAccountKey == key else { return }
+                    if error != nil {
+                        self.warmFallbackTask?.cancel()
+                        self.refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
+                    }
+                }
+            }
+            return
+        }
+
+        warmFallbackTask?.cancel()
+        warmAccountKey = key
+        isProbePageReady = false
+        scheduleFetchTimeout(seconds: 32)
 
         let wv = recreateProbeWebView()
         let url = effectiveProbeUrl(for: workspace, liveUrl: liveUrl)
         wv.load(URLRequest(url: url))
+    }
+
+    private func scheduleWarmFallback(workspace: RemoteWorkspace?, liveUrl: URL?, expectedKey: String) {
+        warmFallbackTask?.cancel()
+        warmFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 7_500_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            guard self.syncState.isLoading, self.lastSyncAccountKey == expectedKey else { return }
+            // Warm SPA didn't respond within 7.5s -> silently upgrade to clean full reload
+            self.isProbePageReady = false
+            self.refreshUsage(workspace: workspace, liveUrl: liveUrl, forceReload: true)
+        }
     }
 
     private func completePendingContinuations() {
@@ -733,17 +888,17 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
     }
 
-    private func scheduleFetchTimeout() {
+    private func scheduleFetchTimeout(seconds: UInt64 = 32) {
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 36_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             guard !Task.isCancelled, let self = self else { return }
             guard self.syncState.isLoading else { return }
 
             if let wv = self.probeWebView {
                 self.collectedFrameDiags = []
                 wv.evaluateJavaScript("window.__agRequestAllFramesDiag && window.__agRequestAllFramesDiag();", completionHandler: nil)
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                try? await Task.sleep(nanoseconds: 450_000_000)
                 guard !Task.isCancelled, self.syncState.isLoading else { return }
 
                 if !self.collectedFrameDiags.isEmpty {
@@ -862,8 +1017,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
 
         timeoutTask?.cancel()
-        if source == "probe" || source == "interactive" {
-            teardownProbeWebView()
+        warmFallbackTask?.cancel()
+        if source == "probe" {
+            // Keep warm probeWebView alive in memory with modal closed back to Home so next sync takes ~1-2s!
+            isProbePageReady = true
+            probeWebView?.evaluateJavaScript("window.__agCloseUsageModalAfterCapture && window.__agCloseUsageModalAfterCapture();", completionHandler: nil)
+        } else if source == "interactive" {
+            // Refresh warm state cleanly on next cycle
+            isProbePageReady = false
         }
         currentSnapshot = localizedSnapshot
         syncState = .loaded
@@ -873,6 +1034,9 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     // MARK: - Hidden Live-Web Sync Setup & Teardown
     private func teardownProbeWebView() {
+        warmFallbackTask?.cancel()
+        isProbePageReady = false
+        warmAccountKey = ""
         guard let existing = probeWebView else { return }
         existing.stopLoading()
         existing.navigationDelegate = nil
@@ -929,10 +1093,19 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
         }
 
         // Pass reset=false just like InteractiveUsageWebViewController so an already-active iframe probe is never interrupted
+        if let host = webView.url?.host?.lowercased(), host.contains("antigravity.google.") {
+            isProbePageReady = true
+        }
         if syncState.isLoading {
             syncState = .loading("Đang mở bảng Usage ẩn trên web...")
         }
         webView.evaluateJavaScript("window.__agBroadcastUsageTrigger && window.__agBroadcastUsageTrigger(false);", completionHandler: nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === probeWebView {
+            teardownProbeWebView()
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -984,11 +1157,13 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
         case "usageLoginRequired":
             timeoutTask?.cancel()
+            warmFallbackTask?.cancel()
             teardownProbeWebView()
             syncState = .loginRequired("Phiên Google chưa đăng nhập hoặc cần xác nhận tài khoản.")
             completePendingContinuations()
         case "usageProbeFailed":
             timeoutTask?.cancel()
+            warmFallbackTask?.cancel()
             teardownProbeWebView()
             if let diag = body["diagnostics"] as? String, !diag.isEmpty {
                 if !collectedFrameDiags.contains(diag) {
@@ -1089,7 +1264,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             window.__agUsageProbeInstalled = true;
 
             const IS_INTERACTIVE = \(interactiveFlag);
-            const LEARNED_LABELS = JSON.parse("\(escapedLearnedJson)");
+            let LEARNED_LABELS = JSON.parse("\(escapedLearnedJson)");
             let userClickTrail = [];
             let explorerTrail = [];
             let navTrace = [];
@@ -1500,7 +1675,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    if (/^(resets?\\s+in|đặt\\s+lại\\s+sau|đặt\\s+lại\\s+lúc|sắp\\s+đặt\\s+lại)\\b/i.test(joined)) {
+                    if (/^(?:resets?\\s+in|resets?\\s+at|resets?\\s+soon|(?:it\\s+will\\s+)?(?:fully\\s+)?refresh(?:es)?\\s+in|đặt\\s+lại\\s+sau|đặt\\s+lại\\s+lúc|sắp\\s+đặt\\s+lại)\\b/i.test(joined)) {
                         if (lastMetric && !lastMetric.resetText) {
                             lastMetric.resetText = joined;
                         } else if (pendingLabelMetric && !pendingLabelMetric.resetText) {
@@ -1549,7 +1724,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         continue;
                     }
 
-                    if (!pctMatch && joined.length >= 3 && joined.length <= 48 && !/^(resets?|đặt\\s+lại)/i.test(joined)) {
+                    if (!pctMatch && joined.length >= 3 && joined.length <= 48 && !/^(?:resets?|it\\s+will\\s+(?:fully\\s+)?refresh|đặt\\s+lại)/i.test(joined)) {
                         if (pendingLabelMetric && pendingLabelMetric.percentLeft < 0) {
                             pendingLabelMetric = null;
                         }
@@ -1924,6 +2099,53 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 broadcastToChildFrames({ type: '__AG_TRIGGER_USAGE_PROBE__', reset: !!reset });
             };
 
+            window.__agBroadcastUpdateLearnedLabels = function(labels) {
+                if (Array.isArray(labels)) {
+                    LEARNED_LABELS = labels;
+                }
+                broadcastToChildFrames({ type: '__AG_UPDATE_LEARNED_LABELS__', labels: LEARNED_LABELS });
+            };
+
+            function findCloseModalButton(dlg) {
+                if (!dlg) return null;
+                const btns = collectElementsDeep(dlg, 'button, [role="button"], md-icon-button');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').trim().toLowerCase();
+                    if (/^(close|đóng|done|x|×)$/i.test(aria) || aria.indexOf('close') !== -1) {
+                        return b;
+                    }
+                }
+                return null;
+            }
+
+            function closeUsageModalStep(remainingSteps) {
+                if (IS_INTERACTIVE || remainingSteps <= 0) return;
+                const openDialogs = getOpenDialogs();
+                if (openDialogs.length === 0) return;
+                const topDlg = openDialogs[openDialogs.length - 1];
+                const closeBtn = findCloseModalButton(topDlg);
+                if (closeBtn) {
+                    simulateTap(closeBtn);
+                } else {
+                    const backBtn = findDialogBackButton(topDlg);
+                    if (backBtn) {
+                        simulateTap(backBtn);
+                    } else {
+                        try {
+                            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+                        } catch(e) {}
+                    }
+                }
+                setTimeout(function() { closeUsageModalStep(remainingSteps - 1); }, 180);
+            }
+
+            window.__agCloseUsageModalAfterCapture = function() {
+                closeUsageModalStep(5);
+                broadcastToChildFrames({ type: '__AG_CLOSE_USAGE_MODAL__' });
+            };
+
             window.__agRequestAllFramesDiag = function() {
                 postMsg({ action: 'usageFrameDiag', diagnostics: collectFrameDiag() });
                 broadcastToChildFrames({ type: '__AG_COLLECT_USAGE_DIAG__' });
@@ -1936,6 +2158,10 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     window.__agBroadcastUsageTrigger(!!d.reset);
                 } else if (d.type === '__AG_COLLECT_USAGE_DIAG__') {
                     window.__agRequestAllFramesDiag();
+                } else if (d.type === '__AG_UPDATE_LEARNED_LABELS__') {
+                    window.__agBroadcastUpdateLearnedLabels(d.labels);
+                } else if (d.type === '__AG_CLOSE_USAGE_MODAL__') {
+                    window.__agCloseUsageModalAfterCapture();
                 }
             });
 
@@ -1943,6 +2169,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             let navTimer = null;
             let snapshotWatchTimer = null;
             let capturedCompleted = false;
+            let hadCapturedSnapshotOnce = false;
             let clickedUsageAt = 0;
             let clickedSettingsAt = 0;
             let triedCandidateIndex = 0;
@@ -1974,6 +2201,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 if (!force && hash === lastEmittedHash) return true;
                 lastEmittedHash = hash;
                 capturedCompleted = true;
+                hadCapturedSnapshotOnce = true;
                 const combinedTrail = userClickTrail.length > 0 ? userClickTrail : explorerTrail;
                 postMsg({
                     action: 'usageSnapshotDetected',
@@ -2042,14 +2270,22 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     return;
                 }
 
-                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 2800) {
+                if (clickedUsageAt > 0 && (now - clickedUsageAt) < 1800) {
                     return;
                 }
-                if (backClickedAt > 0 && (now - backClickedAt) < 900) {
-                    return;
+                if (backClickedAt > 0 && (now - backClickedAt) < 450) {
+                    const quickDialogs = getOpenDialogs();
+                    const quickTop = quickDialogs.length > 0 ? quickDialogs[quickDialogs.length - 1] : null;
+                    if (!quickTop || !isRootSettingsMenu(quickTop)) {
+                        return;
+                    }
+                    backClickedAt = 0;
                 }
-                if (dismissedInterstitialAt > 0 && (now - dismissedInterstitialAt) < 850) {
-                    return;
+                if (dismissedInterstitialAt > 0 && (now - dismissedInterstitialAt) < 450) {
+                    if (getOpenDialogs().length > 0) {
+                        return;
+                    }
+                    dismissedInterstitialAt = 0;
                 }
 
                 const usagePick = findUsageButtonElement(null);
@@ -2087,7 +2323,20 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 if (topDlg && isRootSettingsMenu(topDlg)) {
                     escSubCount = 0;
                     subScrollDone = false;
-                    // 1. Scroll down inside Root Settings menu in case Usage lives below fold
+                    // 1. Check high-priority targets immediately (LEARNED_LABELS, Usage, Models, profile) before wasting scroll time
+                    const subPicks = findSubmenuCandidatesInDialog(topDlg, triedSubmenuMap);
+                    if (subPicks.length > 0 && (subPicks[0].priority >= 220 || dialogScrollCount >= 2) && Object.keys(triedSubmenuMap).length < 9) {
+                        const pick = subPicks[0];
+                        triedSubmenuMap[pick.key] = true;
+                        if (pick.label) explorerTrail.push(pick.label);
+                        pushTrace('sub:' + pick.label);
+                        subMenuOpenedAt = now;
+                        subScrollDone = false;
+                        postMsg({ action: 'usageProgress', message: 'Đang kiểm tra mục ' + pick.label + '...' });
+                        simulateTap(pick.el);
+                        return;
+                    }
+                    // 2. Scroll down inside Root Settings menu if high-priority targets aren't visible yet
                     if (dialogScrollCount < 2) {
                         dialogScrollCount++;
                         if (scrollDialogContainers(topDlg)) {
@@ -2096,9 +2345,6 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                             return;
                         }
                     }
-
-                    // 2. Try highest-priority untested Settings menu item (Learned -> Account/Giàu Lê -> Models -> Application/General -> others)
-                    const subPicks = findSubmenuCandidatesInDialog(topDlg, triedSubmenuMap);
                     if (subPicks.length > 0 && Object.keys(triedSubmenuMap).length < 9) {
                         const pick = subPicks[0];
                         triedSubmenuMap[pick.key] = true;
@@ -2114,7 +2360,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     pushTrace('root-exhausted');
                 } else if (topDlg) {
                     // Inside a Settings sub-page (e.g. < Models, < Giàu Lê, < Application) OR unknown overlay
-                    const waitMs = hasVisibleSpinner(topDlg) ? 4200 : 2400;
+                    const waitMs = hasVisibleSpinner(topDlg) ? 3800 : 1500;
                     if (subMenuOpenedAt > 0 && (now - subMenuOpenedAt) < waitMs) {
                         return;
                     }
@@ -2156,7 +2402,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     }
                 }
 
-                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 1400) {
+                if (clickedSettingsAt > 0 && (now - clickedSettingsAt) < 650) {
                     return;
                 }
 
@@ -2223,18 +2469,37 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                     lastEmittedHash = '';
                     manualPauseUntil = 0;
                 }
+                if (reset && hadCapturedSnapshotOnce && !IS_INTERACTIVE && getOpenDialogs().length > 0) {
+                    closeUsageModalStep(5);
+                    setTimeout(function() {
+                        attachShadowObservers();
+                        if (!snapshotWatchTimer) {
+                            snapshotWatchTimer = setInterval(function() {
+                                attachShadowObservers();
+                                emitIfSnapshotReady(false);
+                            }, 240);
+                        }
+                        if (!emitIfSnapshotReady(true)) {
+                            probeActive = true;
+                            if (navTimer) clearInterval(navTimer);
+                            navTimer = setInterval(probeTick, 200);
+                            probeTick();
+                        }
+                    }, 420);
+                    return;
+                }
                 attachShadowObservers();
                 if (!snapshotWatchTimer) {
                     snapshotWatchTimer = setInterval(function() {
                         attachShadowObservers();
                         emitIfSnapshotReady(false);
-                    }, 450);
+                    }, 240);
                 }
                 if (!emitIfSnapshotReady(!!reset)) {
                     if (!probeActive || reset) {
                         probeActive = true;
                         if (navTimer) clearInterval(navTimer);
-                        navTimer = setInterval(probeTick, 380);
+                        navTimer = setInterval(probeTick, 200);
                         probeTick();
                     }
                 }
@@ -2246,18 +2511,18 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 passiveDebounce = setTimeout(function() {
                     passiveDebounce = null;
                     emitIfSnapshotReady(false);
-                }, 240);
+                }, 80);
             }
             const obs = new MutationObserver(schedulePassiveCheck);
             if (document.body) {
                 obs.observe(document.body, { childList: true, characterData: true, subtree: true });
             }
             attachShadowObservers();
-            if (!snapshotWatchTimer) {
+            if (!snapshotWatchTimer && (IS_INTERACTIVE || \(autoFlag))) {
                 snapshotWatchTimer = setInterval(function() {
                     attachShadowObservers();
                     emitIfSnapshotReady(false);
-                }, 450);
+                }, 240);
             }
 
             if (\(autoFlag)) {

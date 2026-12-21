@@ -4,6 +4,26 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.8] - Build 45 - 2026-12-21
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Rút ngắn mạnh thời gian đồng bộ hạn mức nhờ cơ chế giữ ấm `probeWebView` song song với tab `Không Gian` (tự động đồng bộ sau khi mở workspace và ngay sau khi kết thúc mỗi cuộc hội thoại, mở tab `Hạn Mức` hiển thị tức thì hoặc chỉ mất `~1–2 giây`), đồng thời Việt hóa triệt để mẫu câu tiếng Anh mới của Google Antigravity (`You have used some of your weekly limit...`, `Five Hour Limit Remaining`).
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Giữ ấm `probeWebView` trong bộ nhớ (`isProbePageReady`, `warmAccountKey`), tự đóng modal về Home (`__agCloseUsageModalAfterCapture`) ngay sau khi chụp xong để lần đồng bộ kế tiếp chạy trực tiếp trên SPA sẵn sàng thay vì tải lại toàn bộ trang; tự động fallback sang tải lại đầy đủ sau `7.5s` nếu warm sync không phản hồi và tự dọn khi `webViewWebContentProcessDidTerminate`.
+    - Bổ sung `syncAlongsideWorkspaceIfNeeded(...)` và `notifyWorkspaceActivityCompleted(...)` để cập nhật ngầm song song lúc dùng tab `Không Gian`. Nếu tab `Hạn Mức` vừa được đồng bộ dưới `10s` mà không có hội thoại mới, hiển thị ngay ở `0ms`.
+    - Rút gọn chu kỳ điều hướng JS (`navTimer` `200ms`, `snapshotWatchTimer` `240ms`, debounce `80ms`), ưu tiên bấm ngay mục đã học (`priority >= 220`) trước khi cuộn, và cập nhật động `LEARNED_LABELS` (`__agBroadcastUpdateLearnedLabels`).
+    - Mở rộng `UsageVietnameseLocalizer` dịch trọn vẹn `"You have used some of your weekly/5-hour limit, it will fully refresh in X days, Y hours."` -> `"Giới hạn tuần/5 giờ"` kèm `"Đặt lại sau X ngày Y giờ"`, `"Five Hour Limit Remaining"` -> `"Giới hạn 5 giờ"`.
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`: Gọi đồng bộ song song khi hoàn tất tải `Không Gian`, khi kết thúc mỗi cuộc hội thoại (`triggerConversationFinishedNotification`) và khi quay lại app (`>= 15s`).
+  - `ios/App/App/Sources/Views/UsageTabView.swift`: Giữ 1 dòng gọn `"Đang đồng bộ hạn mức..."`, dùng warm refresh cho `Làm Mới` / `Thử Lại` và thêm tùy chọn `"Tải Lại Đầy Đủ Từ Web"` trong menu `...`.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.8 (Build 45)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.7] - Build 44 - 2026-12-14
 - **Commit:** `efb2a8f`
 - **GitHub Actions Run:** `49206870245` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
