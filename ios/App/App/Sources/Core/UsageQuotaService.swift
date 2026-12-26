@@ -2505,20 +2505,29 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 }
             };
 
+            const IS_PASSIVE_ONLY = (!IS_INTERACTIVE && !\(autoFlag));
             let passiveDebounce = null;
             function schedulePassiveCheck() {
                 if (passiveDebounce) return;
                 passiveDebounce = setTimeout(function() {
                     passiveDebounce = null;
+                    if (IS_PASSIVE_ONLY) {
+                        if (!document.querySelector('[role="dialog"], [aria-modal="true"], dialog, md-dialog')) {
+                            return;
+                        }
+                        attachShadowObservers();
+                    }
                     emitIfSnapshotReady(false);
-                }, 80);
+                }, IS_PASSIVE_ONLY ? 700 : 80);
             }
             const obs = new MutationObserver(schedulePassiveCheck);
             if (document.body) {
                 obs.observe(document.body, { childList: true, characterData: true, subtree: true });
             }
-            attachShadowObservers();
-            if (!snapshotWatchTimer && (IS_INTERACTIVE || \(autoFlag))) {
+            if (!IS_PASSIVE_ONLY) {
+                attachShadowObservers();
+            }
+            if (!snapshotWatchTimer && !IS_PASSIVE_ONLY) {
                 snapshotWatchTimer = setInterval(function() {
                     attachShadowObservers();
                     emitIfSnapshotReady(false);

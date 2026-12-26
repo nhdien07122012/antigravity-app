@@ -199,22 +199,6 @@ struct SettingsTabView: View {
 
             VStack(spacing: 0) {
                 Toggle(isOn: Binding(
-                    get: { engine.remoteUiEnabled },
-                    set: { engine.setRemoteUiEnabled($0) }
-                )) {
-                    rowTitle(
-                        title: "Giao Diện Remote Native",
-                        subtitle: "Hiển thị danh sách dự án & hội thoại gọn chuẩn iOS 26 (tắt để dùng web gốc)",
-                        symbol: "rectangle.on.rectangle.angled",
-                        tint: .blue
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-                Divider().padding(.leading, 56)
-
-                Toggle(isOn: Binding(
                     get: { engine.tabBarAutoMinimize },
                     set: { engine.setTabBarAutoMinimize($0) }
                 )) {

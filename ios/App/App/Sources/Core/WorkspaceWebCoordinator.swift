@@ -90,13 +90,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published var notificationAuthStatus: UNAuthorizationStatus = .authorized
     @Published var autoSyncEnabled: Bool
     @Published var tabBarAutoMinimize: Bool
-    @Published var remoteUiEnabled: Bool
-
-    @Published var isViewingConversation: Bool = false
-    @Published var activeConversationTitle: String = ""
-    @Published var isOnGoogleAuthPage: Bool = false
-    @Published var remoteFeed: RemoteFeedSnapshot? = nil
-    @Published var isRefreshingRemoteFeed: Bool = false
 
     @Published var activeToast: ToastBannerItem? = nil
     @Published var pendingDownloadPrompt: PendingDownloadPrompt? = nil
@@ -105,8 +98,12 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published var showCacheClearedAlert: Bool = false
 
     private var webViews: [String: WKWebView] = [:]
+    private let sharedProcessPool = WKProcessPool()
+    private var cachedEarlyNotificationScript: WKUserScript?
+    private var cachedWatcherUserScript: WKUserScript?
+    private var cachedPopupUserScript: WKUserScript?
+    private var cachedPassiveUsageScript: WKUserScript?
     private weak var scriptHandlerProxy: WeakScriptMessageHandler?
-    private var remoteRefreshTimeoutTask: Task<Void, Never>?
 
     // Background Keep-Alive & Auto-Sync
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
@@ -128,19 +125,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     private let keyNotificationsEnabled = "ag_notifications_enabled"
     private let keyAutoSyncEnabled = "ag_autosync_enabled"
     private let keyTabBarAutoMinimize = "ag_tabbar_autominimize"
-    private let keyRemoteUiEnabled = "ag_remote_ui_enabled"
     private let keyPageZoom = "ag_page_zoom"
-
-    var remoteHostDisplayName: String {
-        if let host = remoteFeed?.hostName.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
-            return host
-        }
-        return activeWorkspace?.name ?? "Antigravity"
-    }
-
-    var shouldShowRemoteHome: Bool {
-        remoteUiEnabled && !isViewingConversation && !isOnGoogleAuthPage && !isFullscreen
-    }
 
     var activeWorkspace: RemoteWorkspace? {
         workspaces.first { $0.id == activeWorkspaceId }
@@ -168,7 +153,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         self.notificationsEnabled = UserDefaults.standard.object(forKey: "ag_notifications_enabled") as? Bool ?? true
         self.autoSyncEnabled = UserDefaults.standard.object(forKey: "ag_autosync_enabled") as? Bool ?? true
         self.tabBarAutoMinimize = UserDefaults.standard.object(forKey: "ag_tabbar_autominimize") as? Bool ?? true
-        self.remoteUiEnabled = UserDefaults.standard.object(forKey: "ag_remote_ui_enabled") as? Bool ?? true
 
         let savedZoom = UserDefaults.standard.double(forKey: "ag_page_zoom")
         if savedZoom >= 0.7 && savedZoom <= 2.5 {
@@ -205,21 +189,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         UserDefaults.standard.set(enabled, forKey: keyTabBarAutoMinimize)
     }
 
-    func setRemoteUiEnabled(_ enabled: Bool) {
-        remoteUiEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: keyRemoteUiEnabled)
-        let enabledStr = enabled ? "true" : "false"
-        for (_, wv) in webViews {
-            wv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'setRemoteMode', enabled:\(enabledStr)});", completionHandler: nil)
-        }
-        if !enabled {
-            isViewingConversation = false
-            activeConversationTitle = ""
-        } else {
-            refreshRemoteFeed(clickWebRefresh: false)
-        }
-    }
-
     // MARK: - Workspaces Lifecycle & Zero-Reload Keep-Alive
     func loadWorkspaces() {
         workspaces = WorkspaceStore.shared.getWorkspaces()
@@ -230,8 +199,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             WorkspaceStore.shared.setActiveWorkspaceId(first.id)
         }
 
-        for ws in workspaces {
-            _ = ensureWebView(for: ws)
+        if let activeWs = activeWorkspace {
+            _ = ensureWebView(for: activeWs)
         }
 
         updateActiveVisibility()
@@ -245,6 +214,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         }
 
         let config = WKWebViewConfiguration()
+        config.processPool = sharedProcessPool
+        config.suppressesIncrementalRendering = false
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -315,7 +286,11 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             } catch(e) {}
         })();
         """
-        let earlyNotificationScript = WKUserScript(source: earlyNotificationScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        let earlyNotificationScript = cachedEarlyNotificationScript ?? {
+            let script = WKUserScript(source: earlyNotificationScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            cachedEarlyNotificationScript = script
+            return script
+        }()
         config.userContentController.addUserScript(earlyNotificationScript)
 
         let watcherScriptSource = """
@@ -327,6 +302,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             }
             if (window.__agCompletionWatcherActive) return;
             window.__agCompletionWatcherActive = true;
+            const isWrapperTop = (isTopFrame && host.indexOf('antigravity.google.') !== -1 && host.indexOf('usercontent') === -1);
 
             const SETTLE_INITIAL_MS = 4500;
             const SETTLE_ROUTE_MS = 3000;
@@ -357,24 +333,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 } catch(e) {}
             }
 
-            function collectDeep(root, selector) {
-                const results = [];
-                const stack = [root || document];
-                while (stack.length > 0) {
-                    const cur = stack.pop();
-                    if (!cur) continue;
-                    if (cur.querySelectorAll) {
-                        try {
-                            const matched = cur.querySelectorAll(selector);
-                            for (let i = 0; i < matched.length; i++) results.push(matched[i]);
-                        } catch(e) {}
-                        const all = cur.querySelectorAll('*');
-                        for (let i = 0; i < all.length; i++) {
-                            if (all[i].shadowRoot) stack.push(all[i].shadowRoot);
-                        }
-                    }
+            function collectLight(root, selector) {
+                if (!root || !root.querySelectorAll) return [];
+                try {
+                    return root.querySelectorAll(selector);
+                } catch(e) {
+                    return [];
                 }
-                return results;
             }
 
             function resetState(reason, extraSettleMs) {
@@ -400,6 +365,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     resetState('route', SETTLE_ROUTE_MS);
                     if (isTopFrame) {
                         postNative({ action: 'navigationStateChanged' });
+                        if (typeof reportAccountState === 'function') reportAccountState(false);
                     }
                 }
             }
@@ -489,7 +455,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         '.project-name'
                     ];
                     for (let i = 0; i < selectors.length; i++) {
-                        const els = collectDeep(document, selectors[i]);
+                        const els = collectLight(document, selectors[i]);
                         for (let j = 0; j < els.length; j++) {
                             const el = els[j];
                             if (el && isElementVisible(el)) {
@@ -517,50 +483,63 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 return main && main.innerText ? main.innerText.length : 0;
             }
 
-            function detectActiveStopButton() {
-                const buttons = collectDeep(document, 'button, [role="button"], md-icon-button');
-                for (let i = 0; i < buttons.length; i++) {
-                    const btn = buttons[i];
+            function detectActiveStopButton(deepScan) {
+                const fastBtns = collectLight(document, 'button[aria-label*="stop" i], button[title*="stop" i], button[data-testid*="stop" i], button[aria-label*="cancel" i], [role="button"][aria-label*="stop" i], [role="button"][aria-label*="cancel" i], button[aria-label*="dừng" i]');
+                for (let i = 0; i < fastBtns.length; i++) {
+                    const btn = fastBtns[i];
                     if (btn.disabled || !isElementVisible(btn)) continue;
                     if (isStopButtonElement(btn)) {
                         return true;
                     }
                 }
-                return false;
-            }
-
-            function detectLiveRunningIndicator() {
-                const vh = window.innerHeight || 800;
-                const candidates = collectDeep(document, '[role="status"], [aria-live], [data-state="running"], [data-status="running"], [aria-busy="true"]');
-                for (let i = 0; i < candidates.length; i++) {
-                    const el = candidates[i];
-                    if (!isElementVisible(el)) continue;
-                    const rect = el.getBoundingClientRect();
-                    if (rect.height > vh * 0.65) continue;
-
-                    if (el.getAttribute('data-state') === 'running' || el.getAttribute('data-status') === 'running') {
-                        return true;
-                    }
-                    const t = (el.innerText || '').trim();
-                    if (t.length > 0 && t.length <= 65) {
-                        if (/^\\d+\\s+tasks?\\s+running$/i.test(t) ||
-                            /^(thinking|generating|working|running|executing|searching|analyzing|planning|streaming)(\\.{0,3}|…)$/i.test(t)) {
+                if (deepScan) {
+                    const rects = collectLight(document, 'button svg rect, [role="button"] svg rect');
+                    const vh = window.innerHeight || 800;
+                    for (let i = 0; i < rects.length; i++) {
+                        const btn = rects[i].closest ? rects[i].closest('button, [role="button"]') : null;
+                        if (!btn || btn.disabled) continue;
+                        const r = btn.getBoundingClientRect();
+                        if (r.top >= vh - 240 && r.width >= 18 && r.width <= 60 && r.height >= 18 && r.height <= 60 && isStopButtonElement(btn) && isElementVisible(btn)) {
                             return true;
                         }
                     }
                 }
+                return false;
+            }
 
-                const smallEls = document.querySelectorAll('span, p, div');
-                const limit = Math.min(smallEls.length, 450);
-                for (let i = 0; i < limit; i++) {
-                    const el = smallEls[i];
-                    if (el.childElementCount > 1) continue;
+            function detectLiveRunningIndicator(deepScan) {
+                const vh = window.innerHeight || 800;
+                const candidates = collectLight(document, '[data-state="running"], [data-status="running"], [aria-busy="true"], [role="status"], [aria-live]');
+                for (let i = 0; i < candidates.length; i++) {
+                    const el = candidates[i];
+                    if (el.getAttribute('data-state') === 'running' || el.getAttribute('data-status') === 'running') {
+                        if (isElementVisible(el)) return true;
+                        continue;
+                    }
                     const t = (el.textContent || '').trim();
-                    if (t.length < 5 || t.length > 50) continue;
+                    if (t.length === 0 || t.length > 65) continue;
                     if (/^\\d+\\s+tasks?\\s+running$/i.test(t) ||
-                        /^(generating response|thinking\\.\\.\\.|working\\.\\.\\.|executing\\.\\.\\.)/i.test(t)) {
-                        if (isElementVisible(el)) {
-                            return true;
+                        /^(thinking|generating|working|running|executing|searching|analyzing|planning|streaming)(\\.{0,3}|…)$/i.test(t)) {
+                        if (!isElementVisible(el)) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.height <= vh * 0.65) return true;
+                    }
+                }
+
+                if (deepScan) {
+                    const smallEls = document.querySelectorAll('span, p, div');
+                    const total = smallEls.length;
+                    const start = total > 180 ? total - 180 : 0;
+                    for (let i = start; i < total; i++) {
+                        const el = smallEls[i];
+                        if (el.childElementCount > 1) continue;
+                        const t = (el.textContent || '').trim();
+                        if (t.length < 5 || t.length > 50) continue;
+                        if (/^\\d+\\s+tasks?\\s+running$/i.test(t) ||
+                            /^(generating response|thinking\\.\\.\\.|working\\.\\.\\.|executing\\.\\.\\.)/i.test(t)) {
+                            if (isElementVisible(el)) {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -605,6 +584,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             });
 
             function startObserver() {
+                if (isWrapperTop) return;
                 if (document.body) {
                     observer.observe(document.body, { childList: true, characterData: true, subtree: true });
                 } else {
@@ -613,8 +593,22 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             }
             startObserver();
 
+            let checkTimer = null;
+            function scheduleNextCheck() {
+                if (isWrapperTop) return;
+                if (checkTimer) clearTimeout(checkTimer);
+                const now = Date.now();
+                const recentlySent = userSentAt > 0 && (now - userSentAt) <= 600000;
+                const delay = (isBusy || recentlySent) ? 600 : (document.hidden ? 3000 : 1500);
+                checkTimer = setTimeout(function() {
+                    check();
+                    scheduleNextCheck();
+                }, delay);
+            }
+
             function check() {
                 onRouteChange();
+                if (isWrapperTop) return;
                 const now = Date.now();
                 const userJustSent = userSentAt > 0 && (now - userSentAt) < 15000;
 
@@ -628,8 +622,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     return;
                 }
 
-                const explicitBusy = detectActiveStopButton() || detectLiveRunningIndicator();
                 const recentlySent = userSentAt > 0 && (now - userSentAt) <= 600000;
+                const deepScan = (isBusy || recentlySent);
+                const explicitBusy = detectActiveStopButton(deepScan) || detectLiveRunningIndicator(deepScan);
                 const activelyStreaming = recentlySent && addedCharsSinceUserSend >= 25 && lastContentMutationAt > 0 && (now - lastContentMutationAt) < 2200;
                 const currentlyBusy = explicitBusy || activelyStreaming;
 
@@ -695,8 +690,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             }
 
             window.__agBroadcastWatcherCommand = function(cmd) {
-                if (cmd === 'check') check();
-                else if (cmd === 'reset') resetState('native', SETTLE_INITIAL_MS);
+                if (cmd === 'check') { check(); scheduleNextCheck(); }
+                else if (cmd === 'reset') { resetState('native', SETTLE_INITIAL_MS); scheduleNextCheck(); }
                 broadcastToChildren({ type: '__AG_WATCHER_CMD__', cmd: cmd });
             };
 
@@ -707,9 +702,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 }
             });
 
-            setInterval(check, 600);
+            scheduleNextCheck();
 
             // Google Multi-Account Observer (only runs in antigravity.google.* top frame)
+            let didInnerHtmlFallback = false;
             function readActiveAccountState() {
                 let email = '';
                 let sessionIndex = '';
@@ -717,7 +713,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     if (window.WIZ_global_data && typeof window.WIZ_global_data.oPEP7c === 'string') {
                         email = window.WIZ_global_data.oPEP7c.trim();
                     }
-                    if (!email && document.documentElement) {
+                    if (!email && !didInnerHtmlFallback && document.documentElement) {
+                        didInnerHtmlFallback = true;
                         const raw = document.documentElement.innerHTML.match(/"oPEP7c"\\s*:\\s*"([^"@\\s]+@[^"\\s]+)"/);
                         if (raw) email = raw[1];
                     }
@@ -793,12 +790,16 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
             if (isTopFrame) {
                 reportAccountState(true);
-                setInterval(function() { reportAccountState(false); }, 1000);
+                setInterval(function() { reportAccountState(false); }, 3500);
             }
         })();
         """
 
-        let watcherUserScript = WKUserScript(source: watcherScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        let watcherUserScript = cachedWatcherUserScript ?? {
+            let script = WKUserScript(source: watcherScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+            cachedWatcherUserScript = script
+            return script
+        }()
         config.userContentController.addUserScript(watcherUserScript)
 
         let popupScriptSource = """
@@ -829,783 +830,32 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             }, true);
         })();
         """
-        let popupUserScript = WKUserScript(source: popupScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        let popupUserScript = cachedPopupUserScript ?? {
+            let script = WKUserScript(source: popupScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+            cachedPopupUserScript = script
+            return script
+        }()
         config.userContentController.addUserScript(popupUserScript)
 
-        let passiveUsageScript = WKUserScript(
-            source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: false),
-            injectionTime: .atDocumentEnd,
-            forMainFrameOnly: false
-        )
+        let passiveUsageScript = cachedPassiveUsageScript ?? {
+            let script = WKUserScript(
+                source: UsageQuotaService.shared.buildProbeJavaScript(autoNavigate: false),
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: false
+            )
+            cachedPassiveUsageScript = script
+            return script
+        }()
         config.userContentController.addUserScript(passiveUsageScript)
 
-        let initialRemoteFlag = remoteUiEnabled ? "true" : "false"
-        let remoteFeedScriptSource = """
-        (function() {
-            const host = (window.location.hostname || '').toLowerCase();
-            const isTopFrame = (window === window.top);
-            if (!isTopFrame && (host.indexOf('ogs.google.') !== -1 || host.indexOf('accounts.google.') !== -1 || host.indexOf('gstatic.') !== -1)) {
-                return;
-            }
-            if (window.__agRemoteFeedInstalled) return;
-            window.__agRemoteFeedInstalled = true;
-
-            const isWrapperTop = (isTopFrame && host.indexOf('antigravity.google.') !== -1 && host.indexOf('usercontent') === -1);
-
-            function broadcastRemoteToFrames(cmd) {
-                try {
-                    for (let i = 0; i < window.frames.length; i++) {
-                        try { window.frames[i].postMessage({ type: '__AG_REMOTE_CMD__', cmd: cmd }, '*'); } catch(e) {}
-                    }
-                } catch(e) {}
-            }
-
-            window.__agBroadcastRemoteCommand = function(cmd) {
-                if (window.__agHandleRemoteCommand) {
-                    window.__agHandleRemoteCommand(cmd);
-                }
-                broadcastRemoteToFrames(cmd);
-            };
-
-            window.addEventListener('message', function(ev) {
-                const d = ev && ev.data;
-                if (!d || typeof d !== 'object') return;
-                if (d.type === '__AG_REMOTE_CMD__' && d.cmd) {
-                    window.__agBroadcastRemoteCommand(d.cmd);
-                }
-            });
-
-            if (isWrapperTop) {
-                return;
-            }
-
-            let remoteModeActive = \(initialRemoteFlag);
-            let lastKnownChatTitle = '';
-            let lastKnownHostName = '';
-            let lastKnownHostOnline = true;
-
-            function postRemoteMsg(payload) {
-                try {
-                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
-                        window.webkit.messageHandlers.antigravityNative.postMessage(payload);
-                    }
-                } catch(e) {}
-            }
-
-            function parentOrShadowHost(el) {
-                if (!el) return null;
-                if (el.parentElement) return el.parentElement;
-                const root = el.getRootNode ? el.getRootNode() : null;
-                return (root && root.host) ? root.host : null;
-            }
-
-            function closestDeep(el, selector) {
-                let cur = el;
-                while (cur) {
-                    if (cur.matches && cur.matches(selector)) return cur;
-                    cur = parentOrShadowHost(cur);
-                }
-                return null;
-            }
-
-            function collectElementsDeep(root, selectorList) {
-                const results = [];
-                const stack = [root || document];
-                while (stack.length > 0) {
-                    const cur = stack.pop();
-                    if (!cur) continue;
-                    if (cur.querySelectorAll) {
-                        try {
-                            const matched = cur.querySelectorAll(selectorList);
-                            for (let i = 0; i < matched.length; i++) {
-                                results.push(matched[i]);
-                            }
-                        } catch(e) {}
-                        const allChildren = cur.querySelectorAll('*');
-                        for (let i = 0; i < allChildren.length; i++) {
-                            const child = allChildren[i];
-                            if (child.shadowRoot) stack.push(child.shadowRoot);
-                            if (child.tagName === 'IFRAME') {
-                                try {
-                                    if (child.contentDocument) stack.push(child.contentDocument);
-                                } catch(e) {}
-                            }
-                        }
-                    }
-                }
-                return results;
-            }
-
-            function collectTextNodesDeep(root) {
-                const out = [];
-                const stack = [root || document.body || document.documentElement];
-                while (stack.length > 0) {
-                    const cur = stack.pop();
-                    if (!cur) continue;
-                    if (cur.nodeType === 3) {
-                        if (cur.nodeValue && cur.nodeValue.trim().length > 0) {
-                            out.push(cur);
-                        }
-                        continue;
-                    }
-                    if (cur.shadowRoot) stack.push(cur.shadowRoot);
-                    if (cur.tagName === 'IFRAME') {
-                        try {
-                            if (cur.contentDocument && cur.contentDocument.body) stack.push(cur.contentDocument.body);
-                        } catch(e) {}
-                    }
-                    const kids = cur.childNodes;
-                    if (kids && kids.length > 0) {
-                        for (let i = kids.length - 1; i >= 0; i--) {
-                            stack.push(kids[i]);
-                        }
-                    }
-                }
-                return out;
-            }
-
-            function isVisible(el) {
-                if (!el) return false;
-                let cur = el;
-                while (cur) {
-                    if (cur.nodeType === 1) {
-                        if (cur.getAttribute && (cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('hidden') || cur.hasAttribute('inert'))) {
-                            return false;
-                        }
-                        const style = window.getComputedStyle(cur);
-                        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.05) {
-                            return false;
-                        }
-                    }
-                    cur = parentOrShadowHost(cur);
-                }
-                if (!el.getBoundingClientRect) return false;
-                const r = el.getBoundingClientRect();
-                const vw = window.innerWidth || 390;
-                return r.width > 0 && r.height > 0 && r.right > 2 && r.left < vw - 2;
-            }
-
-            function simulateTap(el) {
-                if (!el) return;
-                try {
-                    const preRect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                    if (preRect && preRect.width > 0 && preRect.height > 0 && typeof el.scrollIntoView === 'function') {
-                        el.scrollIntoView({ block: 'center' });
-                    }
-                } catch(e) {}
-                try {
-                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
-                    if (r.width <= 0 || r.height <= 0) {
-                        if (typeof el.click === 'function') {
-                            el.click();
-                            return;
-                        }
-                    }
-                    const cx = r.left + r.width / 2;
-                    const cy = r.top + r.height / 2;
-                    const common = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
-                    el.dispatchEvent(new PointerEvent('pointerdown', common));
-                    el.dispatchEvent(new MouseEvent('mousedown', common));
-                    el.dispatchEvent(new PointerEvent('pointerup', common));
-                    el.dispatchEvent(new MouseEvent('mouseup', common));
-                    if (typeof el.click === 'function') {
-                        el.click();
-                    } else {
-                        el.dispatchEvent(new MouseEvent('click', common));
-                    }
-                } catch(e) {
-                    try { el.click(); } catch(_) {}
-                }
-            }
-
-            function findInteractiveRow(el) {
-                let cur = el;
-                let fallbackDiv = null;
-                while (cur && cur !== document.body && cur !== document.documentElement) {
-                    if (cur.matches && cur.matches('button, [role="button"], [role="listitem"], [role="menuitem"], a, li, [tabindex], [jsaction]')) {
-                        return cur;
-                    }
-                    try {
-                        const style = window.getComputedStyle(cur);
-                        const r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-                        if (style && style.cursor === 'pointer' && r && r.width >= 100 && r.height >= 26 && r.height <= 96) {
-                            fallbackDiv = cur;
-                        } else if (!fallbackDiv && cur.tagName === 'DIV' && r && r.width >= 180 && r.height >= 30 && r.height <= 80) {
-                            fallbackDiv = cur;
-                        }
-                    } catch(e) {}
-                    cur = parentOrShadowHost(cur);
-                }
-                return fallbackDiv || el;
-            }
-
-            function readHostInfo() {
-                if (document.documentElement && document.documentElement.getAttribute('data-ag-remote-chat') === '1') {
-                    const existingBack = document.querySelector('[data-ag-chat-back="1"]');
-                    if (existingBack && existingBack.isConnected) {
-                        return { hostName: lastKnownHostName, isHostOnline: lastKnownHostOnline, hostBtn: null };
-                    }
-                }
-                let hostName = '';
-                let isHostOnline = true;
-                let hostBtn = null;
-                const btns = collectElementsDeep(document, 'button, [role="button"]');
-                for (let i = 0; i < btns.length; i++) {
-                    const b = btns[i];
-                    if (!isVisible(b)) continue;
-                    const r = b.getBoundingClientRect();
-                    if (r.top < 0 || r.top > 75 || r.left < 24 || r.left > 230 || r.width < 48 || r.width > 220) continue;
-                    const rawTitle = (b.getAttribute('title') || b.getAttribute('aria-label') || '').trim();
-                    const rawInner = (b.innerText || '').replace(/\\s+/g, ' ').trim();
-                    if (/\\b(back|arrow|return|quay lại|rename|edit|conversation)\\b/i.test(rawTitle)) continue;
-                    const candidate = (rawTitle && rawTitle.length >= 2 && !/^(select|choose|host|device|menu)/i.test(rawTitle)) ? rawTitle : rawInner;
-                    if (candidate && candidate.length >= 2 && candidate.length <= 40) {
-                        hostName = candidate.replace(/[\\u2022\\u25CF\\s]+$/g, '').trim();
-                        hostBtn = b;
-                        const html = (b.innerHTML || '').toLowerCase();
-                        if (/red|orange|offline|disconnected|#ef4444|#f97316/i.test(html)) {
-                            isHostOnline = false;
-                        }
-                        break;
-                    }
-                }
-                if (hostName) {
-                    lastKnownHostName = hostName;
-                    lastKnownHostOnline = isHostOnline;
-                }
-                return { hostName: hostName, isHostOnline: isHostOnline, hostBtn: hostBtn };
-            }
-
-            function hasTopBarSettingsButton() {
-                const btns = collectElementsDeep(document, '[data-testid*="settings" i], [aria-label*="settings" i], [title*="settings" i], [class*="mobile-open-settings"]');
-                for (let i = 0; i < btns.length; i++) {
-                    const b = btns[i];
-                    if (!isVisible(b)) continue;
-                    const r = b.getBoundingClientRect();
-                    if (r.top >= 0 && r.top <= 75) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            function hasHomeSectionHeading() {
-                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
-                for (let i = 0; i < tNodes.length; i++) {
-                    const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (/^(?:pinned|pinned\\s+conversations|projects|plugins|conversations)(\\s*[\\u2304v\\u203A>])?$/i.test(txt)) {
-                        const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
-                        if (p && isVisible(p)) {
-                            const r = p.getBoundingClientRect();
-                            if (r.top >= 44) return true;
-                        }
-                    }
-                }
-                return false;
-            }
-
-            function hasExplicitBackButton() {
-                const btns = collectElementsDeep(document, 'button, [role="button"]');
-                for (let i = 0; i < btns.length; i++) {
-                    const b = btns[i];
-                    if (!isVisible(b)) continue;
-                    const r = b.getBoundingClientRect();
-                    if (r.top >= 0 && r.top <= 75 && r.left >= 0 && r.left <= 60 && r.width <= 56 && r.height <= 56) {
-                        const meta = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '')).toLowerCase();
-                        if (/\\b(back|arrow|return|quay lại)\\b/i.test(meta) && !/logo|antigravity|brand|home/i.test(meta)) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
-            }
-
-            function isOnHomeScreen(hostInfo) {
-                if (hasTopBarSettingsButton()) return true;
-                if (hasHomeSectionHeading()) return true;
-                if (hostInfo && hostInfo.hostBtn && hostInfo.hostName && hostInfo.hostName.length > 0 && !hasExplicitBackButton()) {
-                    return true;
-                }
-                return false;
-            }
-
-            function findBackButtonInTopBar(hostInfo) {
-                if (isOnHomeScreen(hostInfo)) return null;
-                const cached = document.querySelector('[data-ag-chat-back="1"]');
-                if (cached && cached.isConnected) {
-                    return cached;
-                }
-                const btns = collectElementsDeep(document, 'button, [role="button"], a');
-                for (let i = 0; i < btns.length; i++) {
-                    const b = btns[i];
-                    if (!isVisible(b)) continue;
-                    const r = b.getBoundingClientRect();
-                    if (r.top >= 0 && r.top <= 75 && r.left >= 0 && r.left <= 65 && r.width <= 60 && r.height <= 60) {
-                        const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').toLowerCase();
-                        const meta = (aria + ' ' + (b.id || '') + ' ' + (typeof b.className === 'string' ? b.className : '') + ' ' + (b.getAttribute('data-testid') || '')).toLowerCase();
-                        const img = b.querySelector ? b.querySelector('img[alt]') : null;
-                        const imgAlt = img ? (img.getAttribute('alt') || '').toLowerCase() : '';
-                        if (/logo|antigravity|brand|home/i.test(meta) || /logo|antigravity|brand|home/i.test(imgAlt)) {
-                            continue;
-                        }
-                        const isButtonRole = (b.tagName === 'BUTTON' || b.getAttribute('role') === 'button');
-                        if (/back|arrow|return|quay lại/i.test(aria) || (isButtonRole && b.querySelector && b.querySelector('svg') && r.left >= 4)) {
-                            return b;
-                        }
-                    }
-                }
-                return null;
-            }
-
-            function ensureRemoteChatStyleTag() {
-                const styleId = '__ag_remote_chat_css__';
-                let styleEl = document.getElementById(styleId);
-                if (!styleEl) {
-                    styleEl = document.createElement('style');
-                    styleEl.id = styleId;
-                    styleEl.textContent = [
-                        '[data-ag-remote-hidden-header="1"] {',
-                        '  height: 0 !important;',
-                        '  min-height: 0 !important;',
-                        '  max-height: 0 !important;',
-                        '  padding-top: 0 !important;',
-                        '  padding-bottom: 0 !important;',
-                        '  margin-top: 0 !important;',
-                        '  margin-bottom: 0 !important;',
-                        '  border: 0 !important;',
-                        '  overflow: hidden !important;',
-                        '  opacity: 0 !important;',
-                        '  pointer-events: none !important;',
-                        '}',
-                        'html[data-ag-remote-chat="1"] body {',
-                        '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif !important;',
-                        '  -webkit-font-smoothing: antialiased;',
-                        '}'
-                    ].join('\\n');
-                    (document.head || document.documentElement).appendChild(styleEl);
-                }
-                return styleEl;
-            }
-
-            function findChatHeaderContainer(backBtn) {
-                const existing = document.querySelector('[data-ag-remote-hidden-header="1"]');
-                if (existing && existing.isConnected) return existing;
-                if (!backBtn) return null;
-                const vw = window.innerWidth || 390;
-                let best = null;
-                let cur = parentOrShadowHost(backBtn);
-                while (cur && cur !== document.body && cur !== document.documentElement) {
-                    if (cur.getBoundingClientRect) {
-                        const r = cur.getBoundingClientRect();
-                        if (r.top >= -4 && r.top <= 24 && r.height >= 36 && r.height <= 80 && r.width >= vw * 0.78) {
-                            best = cur;
-                        } else if (r.height > 96) {
-                            break;
-                        }
-                    }
-                    cur = parentOrShadowHost(cur);
-                }
-                return best;
-            }
-
-            function clearRemoteChatChrome() {
-                if (document.documentElement) {
-                    document.documentElement.removeAttribute('data-ag-remote-chat');
-                }
-                const attrs = ['data-ag-remote-hidden-header', 'data-ag-chat-back', 'data-ag-chat-more', 'data-ag-chat-panel'];
-                for (let i = 0; i < attrs.length; i++) {
-                    const els = document.querySelectorAll('[' + attrs[i] + ']');
-                    for (let j = 0; j < els.length; j++) {
-                        els[j].removeAttribute(attrs[i]);
-                    }
-                }
-            }
-
-            function applyRemoteChatChrome(shouldHideHeader, backBtn) {
-                ensureRemoteChatStyleTag();
-                if (!shouldHideHeader || !remoteModeActive) {
-                    clearRemoteChatChrome();
-                    return;
-                }
-                if (document.documentElement) {
-                    document.documentElement.setAttribute('data-ag-remote-chat', '1');
-                }
-                const headerContainer = findChatHeaderContainer(backBtn);
-                if (!headerContainer) return;
-
-                if (backBtn) {
-                    backBtn.setAttribute('data-ag-chat-back', '1');
-                }
-
-                if (!headerContainer.getAttribute('data-ag-remote-hidden-header')) {
-                    const vw = window.innerWidth || 390;
-                    const controls = collectElementsDeep(headerContainer, 'button, [role="button"]');
-                    let moreTagged = false;
-                    let panelTagged = false;
-                    for (let i = 0; i < controls.length; i++) {
-                        const c = controls[i];
-                        if (c === backBtn) continue;
-                        if (!isVisible(c)) continue;
-                        const r = c.getBoundingClientRect();
-                        const meta = ((c.getAttribute('aria-label') || '') + ' ' + (c.getAttribute('title') || '') + ' ' + (c.getAttribute('data-testid') || '')).toLowerCase();
-                        if (/feedback|bug|report|account|profile|avatar|google/i.test(meta)) continue;
-                        if (!moreTagged && (/\\b(more|menu|options|actions)\\b/i.test(meta) || (r.left > vw * 0.5 && r.left < vw * 0.74))) {
-                            c.setAttribute('data-ag-chat-more', '1');
-                            moreTagged = true;
-                        } else if (!panelTagged && (/\\b(panel|sidebar|artifact|drawer|review|toggle)\\b/i.test(meta) || (r.left >= vw * 0.66 && r.left < vw * 0.84))) {
-                            c.setAttribute('data-ag-chat-panel', '1');
-                            panelTagged = true;
-                        }
-                    }
-                    headerContainer.setAttribute('data-ag-remote-hidden-header', '1');
-                }
-            }
-
-            function detectChatState(sections, hostInfo) {
-                if (isOnHomeScreen(hostInfo)) {
-                    lastKnownChatTitle = '';
-                    return { isInChatView: false, activeChatTitle: '', backBtn: null };
-                }
-                const backBtn = findBackButtonInTopBar(hostInfo);
-                const hasListSections = sections.length > 0;
-                if (backBtn && !hasListSections) {
-                    const isHiddenHeader = !!document.querySelector('[data-ag-remote-hidden-header="1"]');
-                    let activeTitle = isHiddenHeader ? lastKnownChatTitle : '';
-                    if (!activeTitle) {
-                        const tNodes = collectTextNodesDeep(document.body);
-                        for (let i = 0; i < tNodes.length; i++) {
-                            const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
-                            if (!p || !isVisible(p)) continue;
-                            const r = p.getBoundingClientRect();
-                            if (r.top >= 0 && r.top <= 75 && r.left > 44 && r.left < 280) {
-                                const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                                if (txt.length >= 2 && txt.length <= 60) {
-                                    activeTitle = txt;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (activeTitle) lastKnownChatTitle = activeTitle;
-                    return { isInChatView: true, activeChatTitle: activeTitle, backBtn: backBtn };
-                }
-                return { isInChatView: false, activeChatTitle: '', backBtn: null };
-            }
-
-            const TIME_TOKEN_RE = /^(?:just\\s*now|now|vừa\\s*xong|\\d+\\s*(?:s|sec|secs|m|min|mins|h|hr|hrs|d|day|days|w|wk|wks|mo|y|yr|ph|g|ngày|tuần|tháng|năm))$/i;
-            const SKIP_TEXT_RE = /^(?:plugins|customizations|ask anything.*|orchestrator|gemini.*|claude.*|gpt.*|skip to main content|feedback|settings|cài đặt|search|tìm kiếm|unread)$/i;
-            const NOTE_TEXT_RE = /^(?:\\d+\\s+pinned\\s+conversations?|no\\s+conversations?|no\\s+pinned\\s+conversations?)$/i;
-
-            function extractRemoteSections() {
-                const vh = window.innerHeight || 844;
-                const vw = window.innerWidth || 390;
-                const openDialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog').filter(isVisible);
-
-                function insideOpenDialog(el) {
-                    for (let i = 0; i < openDialogs.length; i++) {
-                        if (openDialogs[i].contains(el)) return true;
-                    }
-                    return false;
-                }
-
-                // Locate bottom composer container so we exclude its text without clipping scrolled rows
-                let composerContainer = null;
-                const composerInputs = collectElementsDeep(document, 'textarea, [contenteditable="true"]').filter(isVisible);
-                for (let i = 0; i < composerInputs.length; i++) {
-                    const inp = composerInputs[i];
-                    let cur = inp;
-                    let candidate = inp;
-                    while (cur && cur !== document.body && cur !== document.documentElement) {
-                        const cr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-                        if (cr && cr.height <= 220 && cr.top > vh * 0.55) {
-                            candidate = cur;
-                        } else if (cr && cr.height > 220) {
-                            break;
-                        }
-                        cur = parentOrShadowHost(cur);
-                    }
-                    composerContainer = candidate;
-                    break;
-                }
-
-                // Collect visual lines of list area
-                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
-                const pieces = [];
-                for (let i = 0; i < tNodes.length; i++) {
-                    const node = tNodes[i];
-                    const txt = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
-                    if (!txt) continue;
-                    const parent = node.parentElement || parentOrShadowHost(node);
-                    if (!parent || !isVisible(parent)) continue;
-                    if (insideOpenDialog(parent)) continue;
-                    if (composerContainer && composerContainer.contains(parent)) continue;
-                    if (closestDeep(parent, 'textarea, [contenteditable="true"], input, form, footer')) continue;
-                    try {
-                        const range = document.createRange();
-                        range.selectNodeContents(node);
-                        const r = range.getBoundingClientRect();
-                        if (r.width <= 0 || r.height <= 0) continue;
-                        if (r.top < 54) continue;
-                        pieces.push({ text: txt, top: r.top, left: r.left, right: r.right, el: parent });
-                    } catch(e) {}
-                }
-
-                pieces.sort(function(a, b) {
-                    if (Math.abs(a.top - b.top) > 10) return a.top - b.top;
-                    return a.left - b.left;
-                });
-
-                const rows = [];
-                for (let i = 0; i < pieces.length; i++) {
-                    const p = pieces[i];
-                    if (rows.length === 0 || Math.abs(p.top - rows[rows.length - 1].anchorTop) > 11) {
-                        rows.push({ anchorTop: p.top, items: [p] });
-                    } else {
-                        rows[rows.length - 1].items.push(p);
-                    }
-                }
-
-                const sections = [];
-                let currentSection = null;
-                let inProjectsArea = false;
-                let convCounter = 0;
-
-                function ensureSection(title, kind, hasNewBtn) {
-                    if (currentSection && currentSection.title === title && currentSection.kind === kind) {
-                        return currentSection;
-                    }
-                    const sec = {
-                        id: kind + '_' + title.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
-                        title: title,
-                        kind: kind,
-                        hasNewButton: !!hasNewBtn,
-                        items: []
-                    };
-                    sections.push(sec);
-                    currentSection = sec;
-                    return sec;
-                }
-
-                for (let i = 0; i < rows.length; i++) {
-                    const r = rows[i];
-                    r.items.sort(function(a, b) { return a.left - b.left; });
-                    const rowTexts = r.items.map(function(it) { return it.text; });
-                    const joined = rowTexts.join(' ').trim();
-                    if (!joined || SKIP_TEXT_RE.test(joined) || NOTE_TEXT_RE.test(joined)) continue;
-
-                    const lowerJoined = joined.toLowerCase();
-                    if (/^(pinned|pinned\\s+conversations)(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
-                        inProjectsArea = false;
-                        ensureSection('Đã ghim', 'pinned', false);
-                        continue;
-                    }
-                    if (/^projects(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
-                        inProjectsArea = true;
-                        currentSection = null;
-                        continue;
-                    }
-                    if (/^conversations(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
-                        inProjectsArea = false;
-                        ensureSection('Hội thoại', 'conversations', false);
-                        continue;
-                    }
-
-                    // Check trailing time token
-                    let timeText = '';
-                    let titleParts = [];
-                    for (let k = 0; k < r.items.length; k++) {
-                        const tok = r.items[k].text;
-                        if (k === r.items.length - 1 && r.items[k].left > vw * 0.62 && TIME_TOKEN_RE.test(tok)) {
-                            timeText = tok;
-                        } else if (!/^[+\\u2022]+$/.test(tok)) {
-                            titleParts.push(tok);
-                        }
-                    }
-
-                    const mainTitle = titleParts.join(' ').trim();
-                    if (!mainTitle || SKIP_TEXT_RE.test(mainTitle) || NOTE_TEXT_RE.test(mainTitle)) continue;
-
-                    const primaryEl = r.items[0].el;
-                    const rowContainer = findInteractiveRow(primaryEl);
-                    const hasPlusBtn = !!(rowContainer && rowContainer.querySelector && (
-                        rowContainer.querySelector('[aria-label*="new" i], [aria-label*="add" i], [title*="new" i]') ||
-                        (rowTexts.length >= 2 && rowTexts[rowTexts.length - 1] === '+')
-                    ));
-                    const isLeftAlignedHeader = (r.items[0].left < 75);
-
-                    // Project folder header inside Projects section (no time token, has + button or sits above indented conversations)
-                    if (inProjectsArea && !timeText && (hasPlusBtn || isLeftAlignedHeader) && mainTitle.length <= 42) {
-                        const nextRow = (i + 1 < rows.length) ? rows[i + 1] : null;
-                        const nextIsIndentedOrTimed = nextRow && (
-                            nextRow.items[0].left > r.items[0].left + 6 ||
-                            TIME_TOKEN_RE.test(nextRow.items[nextRow.items.length - 1].text)
-                        );
-                        if (hasPlusBtn || nextIsIndentedOrTimed) {
-                            if (rowContainer) {
-                                rowContainer.setAttribute('data-ag-project-name', mainTitle);
-                            }
-                            ensureSection(mainTitle, 'project', true);
-                            continue;
-                        }
-                    }
-
-                    // Subtitle detection (e.g. Pinned item has project folder name on row right below at same top+18px)
-                    let subtitle = null;
-                    if (!timeText && i + 1 < rows.length) {
-                        const nxt = rows[i + 1];
-                        const dy = nxt.anchorTop - r.anchorTop;
-                        if (dy > 10 && dy < 30 && nxt.items.length === 1 && nxt.items[0].left >= r.items[0].left && !TIME_TOKEN_RE.test(nxt.items[0].text)) {
-                            const subCandidate = nxt.items[0].text;
-                            if (subCandidate.length <= 36 && !SKIP_TEXT_RE.test(subCandidate)) {
-                                subtitle = subCandidate;
-                                i++;
-                            }
-                        }
-                    }
-
-                    const sec = currentSection || ensureSection('Hội thoại', 'conversations', false);
-                    const domId = 'ag_conv_' + (convCounter++);
-                    if (rowContainer) {
-                        rowContainer.setAttribute('data-ag-remote-id', domId);
-                    }
-                    const isBusy = !!(rowContainer && rowContainer.querySelector && rowContainer.querySelector('[role="progressbar"], .animate-spin'));
-                    sec.items.push({
-                        id: sec.id + '_' + mainTitle.slice(0, 28) + '_' + convCounter,
-                        domId: domId,
-                        title: mainTitle,
-                        timeText: timeText,
-                        subtitle: subtitle,
-                        isBusy: isBusy,
-                        sectionTitle: sec.title
-                    });
-                }
-
-                return sections.filter(function(s) { return s.items.length > 0; });
-            }
-
-            let lastSentFeedHash = '';
-            function publishRemoteFeed(force) {
-                const hostInfo = readHostInfo();
-                const sections = extractRemoteSections();
-                const chatState = detectChatState(sections, hostInfo);
-                applyRemoteChatChrome(chatState.isInChatView, chatState.backBtn);
-                const payload = {
-                    action: 'remoteFeedUpdated',
-                    hostName: hostInfo.hostName,
-                    isHostOnline: hostInfo.isHostOnline,
-                    isInChatView: chatState.isInChatView,
-                    activeChatTitle: chatState.activeChatTitle,
-                    sections: sections
-                };
-                const hash = JSON.stringify(payload);
-                if (!force && hash === lastSentFeedHash) return;
-                lastSentFeedHash = hash;
-                postRemoteMsg(payload);
-            }
-
-            window.__agHandleRemoteCommand = function(cmd) {
-                if (!cmd || !cmd.type) return;
-                if (cmd.type === 'setRemoteMode') {
-                    remoteModeActive = !!cmd.enabled;
-                    publishRemoteFeed(true);
-                } else if (cmd.type === 'refresh') {
-                    if (cmd.clickWebRefresh) {
-                        const btns = collectElementsDeep(document, 'button, [role="button"]');
-                        for (let i = 0; i < btns.length; i++) {
-                            const b = btns[i];
-                            if (!isVisible(b)) continue;
-                            const r = b.getBoundingClientRect();
-                            if (r.top <= 75) {
-                                const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
-                                if (/refresh|reload|tải lại/i.test(aria)) {
-                                    simulateTap(b);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    setTimeout(function() { publishRemoteFeed(true); }, 320);
-                } else if (cmd.type === 'openConversation') {
-                    let target = cmd.domId ? document.querySelector('[data-ag-remote-id="' + cmd.domId + '"]') : null;
-                    if (!target && cmd.title) {
-                        const tNodes = collectTextNodesDeep(document.body);
-                        for (let i = 0; i < tNodes.length; i++) {
-                            const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                            if (txt === cmd.title) {
-                                const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
-                                if (p && isVisible(p)) {
-                                    target = findInteractiveRow(p);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (target) {
-                        simulateTap(target);
-                    }
-                } else if (cmd.type === 'startNewConversation') {
-                    if (cmd.projectName) {
-                        const projEl = document.querySelector('[data-ag-project-name="' + cmd.projectName.replace(/"/g, '\\"') + '"]');
-                        if (projEl) {
-                            const plusBtn = projEl.querySelector('button, [role="button"]') || projEl;
-                            simulateTap(plusBtn);
-                            return;
-                        }
-                    }
-                    const inputEl = collectElementsDeep(document, 'textarea, [contenteditable="true"]').find(isVisible);
-                    if (inputEl) {
-                        try { inputEl.focus(); } catch(e) {}
-                        simulateTap(inputEl);
-                    } else {
-                        const newBtn = collectElementsDeep(document, '[aria-label*="new" i], [title*="new" i]').find(isVisible);
-                        if (newBtn) simulateTap(newBtn);
-                    }
-                } else if (cmd.type === 'goBackToList') {
-                    const backBtn = document.querySelector('[data-ag-chat-back="1"]') || findBackButtonInTopBar(readHostInfo());
-                    clearRemoteChatChrome();
-                    lastKnownChatTitle = '';
-                    if (backBtn) {
-                        simulateTap(backBtn);
-                    }
-                    setTimeout(function() { publishRemoteFeed(true); }, 320);
-                } else if (cmd.type === 'toggleChatPanel') {
-                    const panelBtn = document.querySelector('[data-ag-chat-panel="1"]');
-                    if (panelBtn) simulateTap(panelBtn);
-                } else if (cmd.type === 'openChatWebMenu') {
-                    const moreBtn = document.querySelector('[data-ag-chat-more="1"]');
-                    if (moreBtn) simulateTap(moreBtn);
-                } else if (cmd.type === 'openWebSettings') {
-                    const setBtn = collectElementsDeep(document, '[data-testid*="settings" i], [aria-label*="settings" i], [title*="settings" i]').find(isVisible);
-                    if (setBtn) simulateTap(setBtn);
-                } else if (cmd.type === 'openHostPicker') {
-                    const hostInfo = readHostInfo();
-                    if (hostInfo.hostBtn) simulateTap(hostInfo.hostBtn);
-                }
-            };
-
-            let feedDebounce = null;
-            const feedObserver = new MutationObserver(function() {
-                if (feedDebounce) return;
-                feedDebounce = setTimeout(function() {
-                    feedDebounce = null;
-                    publishRemoteFeed(false);
-                }, 260);
-            });
-            if (document.body) {
-                feedObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
-            }
-            setTimeout(function() { publishRemoteFeed(true); }, 800);
-            setTimeout(function() { publishRemoteFeed(false); }, 2200);
-        })();
-        """
-        let remoteFeedUserScript = WKUserScript(source: remoteFeedScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
-        config.userContentController.addUserScript(remoteFeedUserScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
         webView.allowsBackForwardNavigationGestures = true
+        webView.allowsLinkPreview = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.scrollView.decelerationRate = .normal
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
         webView.scrollView.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
@@ -1632,14 +882,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         activeWorkspaceId = id
         WorkspaceStore.shared.setActiveWorkspaceId(id)
 
-        remoteFeed = nil
-        isViewingConversation = false
-        activeConversationTitle = ""
+        if let targetWs = activeWorkspace {
+            _ = ensureWebView(for: targetWs)
+        }
         updateActiveVisibility()
         syncNavigationState()
         suppressNotifications(for: 3.5)
         dispatchWakeupEventsToActiveWebView()
-        webViews[id]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:false});", completionHandler: nil)
         UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, liveUrl: activeLiveWebUrl, forceRefreshIfVisibleTab: selectedTab)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
@@ -1655,13 +904,11 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             canGoBack = false
             canGoForward = false
             backHistoryItems = []
-            isOnGoogleAuthPage = false
             return
         }
         canGoBack = activeWv.canGoBack
         canGoForward = activeWv.canGoForward
         backHistoryItems = Array(activeWv.backForwardList.backList.suffix(8).reversed())
-        isOnGoogleAuthPage = (activeWv.url?.host?.lowercased().contains("accounts.google.") == true)
     }
 
     // MARK: - Primary Workspace Navigation & Zoom Actions
@@ -1694,10 +941,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     func goHome() {
-        if remoteUiEnabled {
-            returnToRemoteHome()
-            return
-        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         guard let ws = activeWorkspace,
               let wv = webViews[activeWorkspaceId] else { return }
@@ -1731,78 +974,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         }
     }
 
-    func openRemoteConversation(_ item: RemoteConversationItem) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        activeConversationTitle = item.title
-        isViewingConversation = true
-        guard let activeWv = webViews[activeWorkspaceId] else { return }
-        let safeDomId = item.domId.replacingOccurrences(of: "'", with: "\\'")
-        let safeTitle = item.title
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\n", with: " ")
-        let js = "window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openConversation', domId:'\(safeDomId)', title:'\(safeTitle)'});"
-        activeWv.evaluateJavaScript(js, completionHandler: nil)
-    }
-
-    func startNewRemoteConversation(inProject projectName: String? = nil) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if let projectName = projectName, !projectName.isEmpty {
-            activeConversationTitle = "Mới • \(projectName)"
-        } else {
-            activeConversationTitle = "Hội thoại mới"
-        }
-        isViewingConversation = true
-        guard let activeWv = webViews[activeWorkspaceId] else { return }
-        let proj = (projectName ?? "")
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-        let js = "window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'startNewConversation', projectName:'\(proj)'});"
-        activeWv.evaluateJavaScript(js, completionHandler: nil)
-    }
-
-    func returnToRemoteHome() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        isViewingConversation = false
-        activeConversationTitle = ""
-        selectedTab = .workspace
-        if let activeWv = webViews[activeWorkspaceId] {
-            activeWv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'goBackToList'});", completionHandler: nil)
-        }
-        refreshRemoteFeed(clickWebRefresh: false)
-    }
-
-    func refreshRemoteFeed(clickWebRefresh: Bool = true) {
-        isRefreshingRemoteFeed = true
-        remoteRefreshTimeoutTask?.cancel()
-        remoteRefreshTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, let self = self else { return }
-            self.isRefreshingRemoteFeed = false
-        }
-        if let activeWv = webViews[activeWorkspaceId] {
-            let clickStr = clickWebRefresh ? "true" : "false"
-            activeWv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:\(clickStr)});", completionHandler: nil)
-            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: activeWv.url, delaySeconds: 0.4)
-        }
-    }
-
-    func openAntigravityWebSettings() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        activeConversationTitle = "Cài Đặt Web Antigravity"
-        isViewingConversation = true
-        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openWebSettings'});", completionHandler: nil)
-    }
-
-    func toggleChatPanel() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'toggleChatPanel'});", completionHandler: nil)
-    }
-
-    func openChatWebMenu() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openChatWebMenu'});", completionHandler: nil)
-    }
 
     func reloadActiveTab() {
         guard let active = webViews[activeWorkspaceId],
@@ -1816,6 +987,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         if let wv = webViews[ws.id] {
             suppressNotifications(for: 6.0, resetWebViewWatcher: ws.id == activeWorkspaceId)
             reloadWebViewPreservingAccount(wv, for: ws)
+        } else if ws.id == activeWorkspaceId {
+            suppressNotifications(for: 6.0, resetWebViewWatcher: true)
+            _ = ensureWebView(for: ws)
         }
     }
 
@@ -1835,8 +1009,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     private func applyZoom(_ zoom: CGFloat, to webView: WKWebView) {
         webView.pageZoom = zoom
-        let percent = Int(zoom * 100)
-        webView.evaluateJavaScript("if (document.body) { document.body.style.zoom = '\(percent)%'; }", completionHandler: nil)
     }
 
     // MARK: - Project CRUD & QR Handling
@@ -1892,6 +1064,9 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             WorkspaceStore.shared.setActiveWorkspaceId(activeWorkspaceId)
         }
 
+        if let nextWs = activeWorkspace {
+            _ = ensureWebView(for: nextWs)
+        }
         updateActiveVisibility()
         syncNavigationState()
     }
@@ -1952,8 +1127,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             pendingAccountSwitchTimestamps[ws.id] = Date()
             isProgrammaticAccountNavigation.remove(ws.id)
             hasAttemptedAccountMismatchRecovery.remove(ws.id)
-            isOnGoogleAuthPage = true
-            isViewingConversation = true
             selectedTab = .workspace
             active.load(URLRequest(url: loginUrl))
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -2153,7 +1326,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     private func flushWebViewPersistence() {
         WorkspaceStore.shared.saveWorkspaces(workspaces)
-        UserDefaults.standard.synchronize()
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { _ in
             // Forces WebKit daemon to flush pending cookie writes to disk
         }
@@ -2484,10 +1656,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 selectedTab = .settings
             case "goHome":
                 goHome()
-            case "remoteFeedUpdated":
-                if message.webView === webViews[activeWorkspaceId] {
-                    ingestRemoteFeedPayload(body)
-                }
             case "navigationStateChanged":
                 syncNavigationState()
             case "accountSwitchIntent":
@@ -2519,74 +1687,6 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         }
     }
 
-    private func ingestRemoteFeedPayload(_ body: [String: Any]) {
-        let hostName = (body["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isHostOnline = body["isHostOnline"] as? Bool ?? true
-        let isInChatView = body["isInChatView"] as? Bool ?? false
-        let activeChatTitle = (body["activeChatTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawSections = body["sections"] as? [[String: Any]] ?? []
-
-        var parsedSections: [RemoteConversationSection] = []
-        for s in rawSections {
-            guard let id = s["id"] as? String,
-                  let rawTitle = s["title"] as? String,
-                  let kind = s["kind"] as? String,
-                  let rawItems = s["items"] as? [[String: Any]] else { continue }
-            let hasNewBtn = s["hasNewButton"] as? Bool ?? false
-            let localizedSectionTitle: String = {
-                let lower = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lower == "pinned" || lower == "pinned conversations" { return "Đã ghim" }
-                if lower == "conversations" { return "Hội thoại" }
-                return rawTitle
-            }()
-
-            var items: [RemoteConversationItem] = []
-            for it in rawItems {
-                guard let itemId = it["id"] as? String,
-                      let domId = it["domId"] as? String,
-                      let title = it["title"] as? String else { continue }
-                let rawTime = (it["timeText"] as? String) ?? ""
-                let subtitle = (it["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let isBusy = it["isBusy"] as? Bool ?? false
-                items.append(RemoteConversationItem(
-                    id: itemId,
-                    domId: domId,
-                    title: title,
-                    timeText: RemoteTimeLocalizer.localize(rawTime),
-                    subtitle: (subtitle?.isEmpty == false) ? subtitle : nil,
-                    isBusy: isBusy,
-                    sectionTitle: localizedSectionTitle
-                ))
-            }
-
-            if !items.isEmpty {
-                parsedSections.append(RemoteConversationSection(
-                    id: id,
-                    title: localizedSectionTitle,
-                    kind: kind,
-                    hasNewButton: hasNewBtn,
-                    items: items
-                ))
-            }
-        }
-
-        let resolvedHost = hostName.isEmpty ? (remoteFeed?.hostName ?? activeWorkspace?.name ?? "Antigravity") : hostName
-        let hosts = workspaces.map { $0.name }
-        remoteFeed = RemoteFeedSnapshot(
-            hostName: resolvedHost,
-            isHostOnline: isHostOnline,
-            availableHosts: hosts,
-            isInChatView: isInChatView,
-            activeChatTitle: (activeChatTitle?.isEmpty == false) ? activeChatTitle : nil,
-            sections: parsedSections,
-            updatedAt: Date()
-        )
-        remoteRefreshTimeoutTask?.cancel()
-        isRefreshingRemoteFeed = false
-        if isViewingConversation, let liveTitle = activeChatTitle, !liveTitle.isEmpty {
-            activeConversationTitle = liveTitle
-        }
-    }
 
     // MARK: - Safari-Style Download Detection
     private func isDownloadableUrl(_ url: URL?) -> (isDownload: Bool, suggestedFilename: String) {
@@ -2784,7 +1884,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         webView.evaluateJavaScript("window.__agReportAccountState && window.__agReportAccountState();", completionHandler: nil)
         syncNavigationState()
 
-        webView.evaluateJavaScript("document.body ? document.body.innerText.substring(0, 10) : ''") { [weak self, weak webView] result, _ in
+        webView.evaluateJavaScript("document.body ? (document.body.textContent || '').slice(0, 10) : ''") { [weak self, weak webView] result, _ in
             Task { @MainActor [weak self, weak webView] in
                 guard let self = self, let wv = webView else { return }
                 if let prefix = result as? String, prefix.hasPrefix("PK") {
@@ -2808,13 +1908,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         if webView === webViews[activeWorkspaceId],
            let host = webView.url?.host?.lowercased(),
            host.contains("antigravity.google.") {
-            isOnGoogleAuthPage = false
-            webView.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:false});", completionHandler: nil)
-            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: webView.url, delaySeconds: 1.8)
-        } else if webView === webViews[activeWorkspaceId],
-                  let host = webView.url?.host?.lowercased(),
-                  host.contains("accounts.google.") {
-            isOnGoogleAuthPage = true
+            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: webView.url, delaySeconds: 4.0)
         }
     }
 

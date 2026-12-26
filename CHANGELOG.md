@@ -4,6 +4,24 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.11] - Build 48 - 2026-12-26
+- **Commit:** *(cập nhật sau khi build)*
+- **GitHub Actions Run:** *(cập nhật sau khi build)*
+- **Mục tiêu thay đổi tóm tắt:** Khôi phục hoàn toàn giao diện Web chuẩn Liquid Glass trước 2 lần thay đổi Remote Native UI (`v1.2.9` & `v1.2.10`) và tối ưu tốc độ toàn diện (`WKWebView` tải lười theo dự án, dùng chung `WKProcessPool` & cache `WKUserScript`, gỡ bỏ toàn bộ script quét DOM/observer của Remote UI, giảm mạnh CPU/RAM của `watcherScriptSource` và `passiveUsageScript`). Giữ nguyên 100% tính năng: 5 Tab Liquid Glass, thông báo hoàn thành dự án, đa tài khoản Google, tải file kiểu Safari, đồng bộ hạn mức song song.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Views/WorkspaceTabView.swift`: Khôi phục nguyên bản giao diện Web Liquid Glass của `v1.2.8` (`b274f97`).
+  - `ios/App/App/Sources/Views/SettingsTabView.swift`: Gỡ bỏ công tắc `Giao Diện Remote Native`.
+  - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Gỡ bỏ các kiểu dữ liệu `RemoteConversationItem`, `RemoteConversationSection`, `RemoteFeedSnapshot`, `RemoteFeedFilter`, `RemoteTimeLocalizer`.
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
+    - Gỡ bỏ hoàn toàn `remoteFeedScriptSource`, `ingestRemoteFeedPayload`, và toàn bộ state/method Remote UI (giảm từ `2,844` xuống `1,938` dòng).
+    - **Tối ưu khởi động & bộ nhớ:** Tải lười `WKWebView` chỉ cho dự án đang mở trong `loadWorkspaces()` (các dự án khác chỉ tạo khi người dùng chuyển sang trong `switchWorkspace` rồi giữ sống 0ms), dùng chung `sharedProcessPool`, cache `WKUserScript`, bật `suppressesIncrementalRendering = false`, tắt `allowsLinkPreview = false`, đặt `decelerationRate = .normal`.
+    - **Tối ưu CPU & reflow:** Gỡ `document.body.style.zoom` kép (chỉ giữ `webView.pageZoom`), đổi `innerText.substring(0, 10)` -> `textContent.slice(0, 10)` trong `didFinish`, bỏ `UserDefaults.standard.synchronize()`, giãn `syncAlongsideWorkspaceIfNeeded` lên `4.0s` sau `didFinish` để không tranh chấp lúc tải trang đầu.
+    - **Tối ưu `watcherScriptSource`:** Bỏ hẳn `MutationObserver` và `check()` trên frame wrapper `antigravity.google.*`, loại bỏ `querySelectorAll('*')` khỏi đường nóng, chuyển sang chu kỳ thích ứng (`600ms` khi bận, `1500ms` khi rảnh, `3000ms` khi ẩn), chỉ fallback `innerHTML` tìm email tối đa 1 lần, giãn kiểm tra tài khoản lên `3500ms` (+ gọi ngay khi đổi route).
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`: Tiết lưu `passiveUsageScript` trên WebView chính (`IS_PASSIVE_ONLY`: debounce `700ms`, không chạy `attachShadowObservers()` hay timer `240ms` khi chưa mở hộp thoại) — giữ nguyên tốc độ đồng bộ chủ động trên `probeWebView`.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.11 (Build 48)`.
+
+---
+
 ## [v1.2.10] - Build 47 - 2026-12-26
 - **Commit:** `f725bc1` (commit kích hoạt lại CI: `d543bd9`)
 - **GitHub Actions Run:** `51919708238` / `51921440107` — chờ tài nguyên runner `macos-15` arm64 (GitHub báo quá tải hàng đợi và tự hủy trước khi cấp máy ảo, chưa phát sinh lỗi code/build; có thể bấm **Re-run jobs** trực tiếp trên Actions để xuất file IPA).
