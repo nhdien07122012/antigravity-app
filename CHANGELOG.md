@@ -4,6 +4,25 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.9] - Build 46 - 2026-12-26
+- **Commit:** `(pending CI commit)`
+- **GitHub Actions Run:** `(pending)`
+- **Mục tiêu thay đổi tóm tắt:** Thiết kế lại tab `Không Gian` theo giao diện **Remote Native SwiftUI Liquid Glass** (Phương án 3: 1 tầng thanh tiêu đề Liquid Glass duy nhất, danh sách thư mục dự án & hội thoại sắc nét chuẩn iOS 26 có Việt hóa thời gian `4g`, `2ngày`, nút nổi `+ Mới trên <Host>` và `Tìm kiếm`, vẫn giữ nguyên thanh 5 Tab đáy thu nhỏ khi cuộn) kèm tùy chọn chuyển đổi qua lại với giao diện Web gốc.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Bổ sung `RemoteConversationItem`, `RemoteConversationSection`, `RemoteFeedSnapshot`, `RemoteFeedFilter` và `RemoteTimeLocalizer` (Việt hóa `m/h/d/w/mo/y` -> `ph/g/ngày/tuần/tháng/năm`).
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
+    - Tiêm `remoteFeedUserScript` (`.atDocumentEnd`, `forMainFrameOnly: false`) trích xuất thông tin thiết bị (`hostName`, `isHostOnline`), danh sách mục Đã ghim / Thư mục dự án / Hội thoại và chuyển tiếp lệnh mở hội thoại, tạo mới, quay lại, làm mới, mở Cài đặt web.
+    - Quản lý trạng thái `remoteUiEnabled` (UserDefaults `ag_remote_ui_enabled`), `isViewingConversation`, `isOnGoogleAuthPage`, `shouldShowRemoteHome` để màn hình đăng nhập Google và chế độ toàn màn hình luôn hiển thị chuẩn.
+  - `ios/App/App/Sources/Views/WorkspaceTabView.swift`: Xây dựng `RemoteWorkspaceHomeView`, `AntigravityArchShape`, toolbar Liquid Glass 1 tầng, bộ lọc + tìm kiếm trực tiếp và cụm nút nổi `LiquidGlassGroup` (`+ Mới trên <Host>`, `Tìm kiếm`) phía trên thanh 5 Tab đáy.
+  - `ios/App/App/Sources/Views/SettingsTabView.swift`: Thêm nút gạt bật/tắt `Giao Diện Remote Native` trong mục Hiển thị.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.9 (Build 46)`.
+- **Lệnh hoàn tác mẫu:**
+  ```bash
+  git revert <commit-sha> --no-edit
+  ```
+
+---
+
 ## [v1.2.8] - Build 45 - 2026-12-21
 - **Commit:** `336bc3f`
 - **GitHub Actions Run:** `50794826809` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)

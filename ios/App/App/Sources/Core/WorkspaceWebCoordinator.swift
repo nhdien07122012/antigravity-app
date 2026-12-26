@@ -90,6 +90,12 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published var notificationAuthStatus: UNAuthorizationStatus = .authorized
     @Published var autoSyncEnabled: Bool
     @Published var tabBarAutoMinimize: Bool
+    @Published var remoteUiEnabled: Bool
+
+    @Published var isViewingConversation: Bool = false
+    @Published var isOnGoogleAuthPage: Bool = false
+    @Published var remoteFeed: RemoteFeedSnapshot? = nil
+    @Published var isRefreshingRemoteFeed: Bool = false
 
     @Published var activeToast: ToastBannerItem? = nil
     @Published var pendingDownloadPrompt: PendingDownloadPrompt? = nil
@@ -99,6 +105,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     private var webViews: [String: WKWebView] = [:]
     private weak var scriptHandlerProxy: WeakScriptMessageHandler?
+    private var remoteRefreshTimeoutTask: Task<Void, Never>?
 
     // Background Keep-Alive & Auto-Sync
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
@@ -120,7 +127,19 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     private let keyNotificationsEnabled = "ag_notifications_enabled"
     private let keyAutoSyncEnabled = "ag_autosync_enabled"
     private let keyTabBarAutoMinimize = "ag_tabbar_autominimize"
+    private let keyRemoteUiEnabled = "ag_remote_ui_enabled"
     private let keyPageZoom = "ag_page_zoom"
+
+    var remoteHostDisplayName: String {
+        if let host = remoteFeed?.hostName.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            return host
+        }
+        return activeWorkspace?.name ?? "Antigravity"
+    }
+
+    var shouldShowRemoteHome: Bool {
+        remoteUiEnabled && !isViewingConversation && !isOnGoogleAuthPage && !isFullscreen
+    }
 
     var activeWorkspace: RemoteWorkspace? {
         workspaces.first { $0.id == activeWorkspaceId }
@@ -148,6 +167,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         self.notificationsEnabled = UserDefaults.standard.object(forKey: "ag_notifications_enabled") as? Bool ?? true
         self.autoSyncEnabled = UserDefaults.standard.object(forKey: "ag_autosync_enabled") as? Bool ?? true
         self.tabBarAutoMinimize = UserDefaults.standard.object(forKey: "ag_tabbar_autominimize") as? Bool ?? true
+        self.remoteUiEnabled = UserDefaults.standard.object(forKey: "ag_remote_ui_enabled") as? Bool ?? true
 
         let savedZoom = UserDefaults.standard.double(forKey: "ag_page_zoom")
         if savedZoom >= 0.7 && savedZoom <= 2.5 {
@@ -182,6 +202,16 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     func setTabBarAutoMinimize(_ enabled: Bool) {
         tabBarAutoMinimize = enabled
         UserDefaults.standard.set(enabled, forKey: keyTabBarAutoMinimize)
+    }
+
+    func setRemoteUiEnabled(_ enabled: Bool) {
+        remoteUiEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: keyRemoteUiEnabled)
+        if !enabled {
+            isViewingConversation = false
+        } else {
+            refreshRemoteFeed(clickWebRefresh: false)
+        }
     }
 
     // MARK: - Workspaces Lifecycle & Zero-Reload Keep-Alive
@@ -803,6 +833,531 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         )
         config.userContentController.addUserScript(passiveUsageScript)
 
+        let remoteFeedScriptSource = """
+        (function() {
+            const host = (window.location.hostname || '').toLowerCase();
+            const isTopFrame = (window === window.top);
+            if (!isTopFrame && (host.indexOf('ogs.google.') !== -1 || host.indexOf('accounts.google.') !== -1 || host.indexOf('gstatic.') !== -1)) {
+                return;
+            }
+            if (window.__agRemoteFeedInstalled) return;
+            window.__agRemoteFeedInstalled = true;
+
+            const isWrapperTop = (isTopFrame && host.indexOf('antigravity.google.') !== -1 && host.indexOf('usercontent') === -1);
+
+            function broadcastRemoteToFrames(cmd) {
+                try {
+                    for (let i = 0; i < window.frames.length; i++) {
+                        try { window.frames[i].postMessage({ type: '__AG_REMOTE_CMD__', cmd: cmd }, '*'); } catch(e) {}
+                    }
+                } catch(e) {}
+            }
+
+            window.__agBroadcastRemoteCommand = function(cmd) {
+                if (window.__agHandleRemoteCommand) {
+                    window.__agHandleRemoteCommand(cmd);
+                }
+                broadcastRemoteToFrames(cmd);
+            };
+
+            window.addEventListener('message', function(ev) {
+                const d = ev && ev.data;
+                if (!d || typeof d !== 'object') return;
+                if (d.type === '__AG_REMOTE_CMD__' && d.cmd) {
+                    window.__agBroadcastRemoteCommand(d.cmd);
+                }
+            });
+
+            if (isWrapperTop) {
+                return;
+            }
+
+            function postRemoteMsg(payload) {
+                try {
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigravityNative) {
+                        window.webkit.messageHandlers.antigravityNative.postMessage(payload);
+                    }
+                } catch(e) {}
+            }
+
+            function parentOrShadowHost(el) {
+                if (!el) return null;
+                if (el.parentElement) return el.parentElement;
+                const root = el.getRootNode ? el.getRootNode() : null;
+                return (root && root.host) ? root.host : null;
+            }
+
+            function closestDeep(el, selector) {
+                let cur = el;
+                while (cur) {
+                    if (cur.matches && cur.matches(selector)) return cur;
+                    cur = parentOrShadowHost(cur);
+                }
+                return null;
+            }
+
+            function collectElementsDeep(root, selectorList) {
+                const results = [];
+                const stack = [root || document];
+                while (stack.length > 0) {
+                    const cur = stack.pop();
+                    if (!cur) continue;
+                    if (cur.querySelectorAll) {
+                        try {
+                            const matched = cur.querySelectorAll(selectorList);
+                            for (let i = 0; i < matched.length; i++) {
+                                results.push(matched[i]);
+                            }
+                        } catch(e) {}
+                        const allChildren = cur.querySelectorAll('*');
+                        for (let i = 0; i < allChildren.length; i++) {
+                            const child = allChildren[i];
+                            if (child.shadowRoot) stack.push(child.shadowRoot);
+                            if (child.tagName === 'IFRAME') {
+                                try {
+                                    if (child.contentDocument) stack.push(child.contentDocument);
+                                } catch(e) {}
+                            }
+                        }
+                    }
+                }
+                return results;
+            }
+
+            function collectTextNodesDeep(root) {
+                const out = [];
+                const stack = [root || document.body || document.documentElement];
+                while (stack.length > 0) {
+                    const cur = stack.pop();
+                    if (!cur) continue;
+                    if (cur.nodeType === 3) {
+                        if (cur.nodeValue && cur.nodeValue.trim().length > 0) {
+                            out.push(cur);
+                        }
+                        continue;
+                    }
+                    if (cur.shadowRoot) stack.push(cur.shadowRoot);
+                    if (cur.tagName === 'IFRAME') {
+                        try {
+                            if (cur.contentDocument && cur.contentDocument.body) stack.push(cur.contentDocument.body);
+                        } catch(e) {}
+                    }
+                    const kids = cur.childNodes;
+                    if (kids && kids.length > 0) {
+                        for (let i = kids.length - 1; i >= 0; i--) {
+                            stack.push(kids[i]);
+                        }
+                    }
+                }
+                return out;
+            }
+
+            function isVisible(el) {
+                if (!el) return false;
+                let cur = el;
+                while (cur) {
+                    if (cur.nodeType === 1) {
+                        if (cur.getAttribute && (cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('hidden') || cur.hasAttribute('inert'))) {
+                            return false;
+                        }
+                        const style = window.getComputedStyle(cur);
+                        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.05) {
+                            return false;
+                        }
+                    }
+                    cur = parentOrShadowHost(cur);
+                }
+                if (!el.getBoundingClientRect) return false;
+                const r = el.getBoundingClientRect();
+                const vw = window.innerWidth || 390;
+                return r.width > 0 && r.height > 0 && r.right > 2 && r.left < vw - 2;
+            }
+
+            function simulateTap(el) {
+                if (!el) return;
+                try { if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }); } catch(e) {}
+                try {
+                    const r = el.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const common = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
+                    el.dispatchEvent(new PointerEvent('pointerdown', common));
+                    el.dispatchEvent(new MouseEvent('mousedown', common));
+                    el.dispatchEvent(new PointerEvent('pointerup', common));
+                    el.dispatchEvent(new MouseEvent('mouseup', common));
+                    if (typeof el.click === 'function') {
+                        el.click();
+                    } else {
+                        el.dispatchEvent(new MouseEvent('click', common));
+                    }
+                } catch(e) {
+                    try { el.click(); } catch(_) {}
+                }
+            }
+
+            function findInteractiveRow(el) {
+                let cur = el;
+                let fallbackDiv = null;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                    if (cur.matches && cur.matches('button, [role="button"], [role="listitem"], [role="menuitem"], a, li, [tabindex], [jsaction]')) {
+                        return cur;
+                    }
+                    try {
+                        const style = window.getComputedStyle(cur);
+                        const r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                        if (style && style.cursor === 'pointer' && r && r.width >= 100 && r.height >= 26 && r.height <= 96) {
+                            fallbackDiv = cur;
+                        } else if (!fallbackDiv && cur.tagName === 'DIV' && r && r.width >= 180 && r.height >= 30 && r.height <= 80) {
+                            fallbackDiv = cur;
+                        }
+                    } catch(e) {}
+                    cur = parentOrShadowHost(cur);
+                }
+                return fallbackDiv || el;
+            }
+
+            function readHostInfo() {
+                let hostName = '';
+                let isHostOnline = true;
+                let hostBtn = null;
+                const btns = collectElementsDeep(document, 'button, [role="button"]');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const r = b.getBoundingClientRect();
+                    if (r.top < 0 || r.top > 75 || r.left < 24 || r.left > 230 || r.width < 48 || r.width > 220) continue;
+                    const rawTitle = (b.getAttribute('title') || b.getAttribute('aria-label') || '').trim();
+                    const rawInner = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const candidate = (rawTitle && rawTitle.length >= 2 && !/^(select|choose|host|device|menu)/i.test(rawTitle)) ? rawTitle : rawInner;
+                    if (candidate && candidate.length >= 2 && candidate.length <= 40) {
+                        hostName = candidate.replace(/[\\u2022\\u25CF\\s]+$/g, '').trim();
+                        hostBtn = b;
+                        const html = (b.innerHTML || '').toLowerCase();
+                        if (/red|orange|offline|disconnected|#ef4444|#f97316/i.test(html)) {
+                            isHostOnline = false;
+                        }
+                        break;
+                    }
+                }
+                return { hostName: hostName, isHostOnline: isHostOnline, hostBtn: hostBtn };
+            }
+
+            function findBackButtonInTopBar() {
+                const btns = collectElementsDeep(document, 'button, [role="button"], a');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const r = b.getBoundingClientRect();
+                    if (r.top >= 0 && r.top <= 75 && r.left >= 0 && r.left <= 65 && r.width <= 60 && r.height <= 60) {
+                        const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').toLowerCase();
+                        if (/back|arrow|return|quay lại/i.test(aria) || (b.querySelector && b.querySelector('svg') && r.left >= 4)) {
+                            if (!/logo|antigravity/i.test(aria)) {
+                                return b;
+                            }
+                        }
+                    }
+                }
+                return null;
+            }
+
+            function detectChatState(sections) {
+                const backBtn = findBackButtonInTopBar();
+                const hasListSections = sections.length > 0;
+                if (backBtn && !hasListSections) {
+                    let activeTitle = '';
+                    const tNodes = collectTextNodesDeep(document.body);
+                    for (let i = 0; i < tNodes.length; i++) {
+                        const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                        if (!p || !isVisible(p)) continue;
+                        const r = p.getBoundingClientRect();
+                        if (r.top >= 0 && r.top <= 75 && r.left > 44 && r.left < 280) {
+                            const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                            if (txt.length >= 2 && txt.length <= 60) {
+                                activeTitle = txt;
+                                break;
+                            }
+                        }
+                    }
+                    return { isInChatView: true, activeChatTitle: activeTitle, backBtn: backBtn };
+                }
+                return { isInChatView: false, activeChatTitle: '', backBtn: null };
+            }
+
+            const TIME_TOKEN_RE = /^(?:just\\s*now|now|vừa\\s*xong|\\d+\\s*(?:s|sec|secs|m|min|mins|h|hr|hrs|d|day|days|w|wk|wks|mo|y|yr|ph|g|ngày|tuần|tháng|năm))$/i;
+            const SKIP_TEXT_RE = /^(?:plugins|customizations|ask anything.*|orchestrator|gemini.*|claude.*|gpt.*|skip to main content|feedback|settings|cài đặt|search|tìm kiếm|unread)$/i;
+
+            function extractRemoteSections() {
+                const vh = window.innerHeight || 844;
+                const vw = window.innerWidth || 390;
+                const openDialogs = collectElementsDeep(document, '[role="dialog"], [aria-modal="true"], dialog, md-dialog').filter(isVisible);
+
+                function insideOpenDialog(el) {
+                    for (let i = 0; i < openDialogs.length; i++) {
+                        if (openDialogs[i].contains(el)) return true;
+                    }
+                    return false;
+                }
+
+                // Collect visual lines of list area
+                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
+                const pieces = [];
+                for (let i = 0; i < tNodes.length; i++) {
+                    const node = tNodes[i];
+                    const txt = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
+                    if (!txt) continue;
+                    const parent = node.parentElement || parentOrShadowHost(node);
+                    if (!parent || !isVisible(parent)) continue;
+                    if (insideOpenDialog(parent)) continue;
+                    if (closestDeep(parent, 'textarea, [contenteditable="true"], input')) continue;
+                    try {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        const r = range.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) continue;
+                        if (r.top < 54 || r.bottom > vh - 95) continue;
+                        pieces.push({ text: txt, top: r.top, left: r.left, right: r.right, el: parent });
+                    } catch(e) {}
+                }
+
+                pieces.sort(function(a, b) {
+                    if (Math.abs(a.top - b.top) > 10) return a.top - b.top;
+                    return a.left - b.left;
+                });
+
+                const rows = [];
+                for (let i = 0; i < pieces.length; i++) {
+                    const p = pieces[i];
+                    if (rows.length === 0 || Math.abs(p.top - rows[rows.length - 1].anchorTop) > 11) {
+                        rows.push({ anchorTop: p.top, items: [p] });
+                    } else {
+                        rows[rows.length - 1].items.push(p);
+                    }
+                }
+
+                const sections = [];
+                let currentSection = null;
+                let inProjectsArea = false;
+                let convCounter = 0;
+
+                function ensureSection(title, kind, hasNewBtn) {
+                    if (currentSection && currentSection.title === title && currentSection.kind === kind) {
+                        return currentSection;
+                    }
+                    const sec = {
+                        id: kind + '_' + title.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+                        title: title,
+                        kind: kind,
+                        hasNewButton: !!hasNewBtn,
+                        items: []
+                    };
+                    sections.push(sec);
+                    currentSection = sec;
+                    return sec;
+                }
+
+                for (let i = 0; i < rows.length; i++) {
+                    const r = rows[i];
+                    r.items.sort(function(a, b) { return a.left - b.left; });
+                    const rowTexts = r.items.map(function(it) { return it.text; });
+                    const joined = rowTexts.join(' ').trim();
+                    if (!joined || SKIP_TEXT_RE.test(joined)) continue;
+
+                    const lowerJoined = joined.toLowerCase();
+                    if (/^(pinned|pinned\\s+conversations)(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
+                        inProjectsArea = false;
+                        ensureSection('Đã ghim', 'pinned', false);
+                        continue;
+                    }
+                    if (/^projects(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
+                        inProjectsArea = true;
+                        currentSection = null;
+                        continue;
+                    }
+                    if (/^conversations(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
+                        inProjectsArea = false;
+                        ensureSection('Hội thoại', 'conversations', false);
+                        continue;
+                    }
+
+                    // Check trailing time token
+                    let timeText = '';
+                    let titleParts = [];
+                    for (let k = 0; k < r.items.length; k++) {
+                        const tok = r.items[k].text;
+                        if (k === r.items.length - 1 && r.items[k].left > vw * 0.62 && TIME_TOKEN_RE.test(tok)) {
+                            timeText = tok;
+                        } else if (!/^[+\\u2022]+$/.test(tok)) {
+                            titleParts.push(tok);
+                        }
+                    }
+
+                    const mainTitle = titleParts.join(' ').trim();
+                    if (!mainTitle || SKIP_TEXT_RE.test(mainTitle)) continue;
+
+                    const primaryEl = r.items[0].el;
+                    const rowContainer = findInteractiveRow(primaryEl);
+                    const hasPlusBtn = !!(rowContainer && rowContainer.querySelector && (
+                        rowContainer.querySelector('[aria-label*="new" i], [aria-label*="add" i], [title*="new" i]') ||
+                        (rowTexts.length >= 2 && rowTexts[rowTexts.length - 1] === '+')
+                    ));
+                    const isLeftAlignedHeader = (r.items[0].left < 75);
+
+                    // Project folder header inside Projects section (no time token, has + button or sits above indented conversations)
+                    if (inProjectsArea && !timeText && (hasPlusBtn || isLeftAlignedHeader) && mainTitle.length <= 42) {
+                        const nextRow = (i + 1 < rows.length) ? rows[i + 1] : null;
+                        const nextIsIndentedOrTimed = nextRow && (
+                            nextRow.items[0].left > r.items[0].left + 6 ||
+                            TIME_TOKEN_RE.test(nextRow.items[nextRow.items.length - 1].text)
+                        );
+                        if (hasPlusBtn || nextIsIndentedOrTimed) {
+                            if (rowContainer) {
+                                rowContainer.setAttribute('data-ag-project-name', mainTitle);
+                            }
+                            ensureSection(mainTitle, 'project', true);
+                            continue;
+                        }
+                    }
+
+                    // Subtitle detection (e.g. Pinned item has project folder name on row right below at same top+18px)
+                    let subtitle = null;
+                    if (!timeText && i + 1 < rows.length) {
+                        const nxt = rows[i + 1];
+                        const dy = nxt.anchorTop - r.anchorTop;
+                        if (dy > 10 && dy < 30 && nxt.items.length === 1 && nxt.items[0].left >= r.items[0].left && !TIME_TOKEN_RE.test(nxt.items[0].text)) {
+                            const subCandidate = nxt.items[0].text;
+                            if (subCandidate.length <= 36 && !SKIP_TEXT_RE.test(subCandidate)) {
+                                subtitle = subCandidate;
+                                i++;
+                            }
+                        }
+                    }
+
+                    const sec = currentSection || ensureSection('Hội thoại', 'conversations', false);
+                    const domId = 'ag_conv_' + (convCounter++);
+                    if (rowContainer) {
+                        rowContainer.setAttribute('data-ag-remote-id', domId);
+                    }
+                    const isBusy = !!(rowContainer && rowContainer.querySelector && rowContainer.querySelector('[role="progressbar"], .animate-spin'));
+                    sec.items.push({
+                        id: sec.id + '_' + mainTitle.slice(0, 28) + '_' + convCounter,
+                        domId: domId,
+                        title: mainTitle,
+                        timeText: timeText,
+                        subtitle: subtitle,
+                        isBusy: isBusy,
+                        sectionTitle: sec.title
+                    });
+                }
+
+                return sections.filter(function(s) { return s.items.length > 0; });
+            }
+
+            let lastSentFeedHash = '';
+            function publishRemoteFeed(force) {
+                const hostInfo = readHostInfo();
+                const sections = extractRemoteSections();
+                const chatState = detectChatState(sections);
+                const payload = {
+                    action: 'remoteFeedUpdated',
+                    hostName: hostInfo.hostName,
+                    isHostOnline: hostInfo.isHostOnline,
+                    isInChatView: chatState.isInChatView,
+                    activeChatTitle: chatState.activeChatTitle,
+                    sections: sections
+                };
+                const hash = JSON.stringify(payload);
+                if (!force && hash === lastSentFeedHash) return;
+                lastSentFeedHash = hash;
+                postRemoteMsg(payload);
+            }
+
+            window.__agHandleRemoteCommand = function(cmd) {
+                if (!cmd || !cmd.type) return;
+                if (cmd.type === 'refresh') {
+                    if (cmd.clickWebRefresh) {
+                        const btns = collectElementsDeep(document, 'button, [role="button"]');
+                        for (let i = 0; i < btns.length; i++) {
+                            const b = btns[i];
+                            if (!isVisible(b)) continue;
+                            const r = b.getBoundingClientRect();
+                            if (r.top <= 75) {
+                                const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
+                                if (/refresh|reload|tải lại/i.test(aria)) {
+                                    simulateTap(b);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    setTimeout(function() { publishRemoteFeed(true); }, 320);
+                } else if (cmd.type === 'openConversation') {
+                    let target = cmd.domId ? document.querySelector('[data-ag-remote-id="' + cmd.domId + '"]') : null;
+                    if (!target && cmd.title) {
+                        const tNodes = collectTextNodesDeep(document.body);
+                        for (let i = 0; i < tNodes.length; i++) {
+                            const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                            if (txt === cmd.title) {
+                                const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                                if (p && isVisible(p)) {
+                                    target = findInteractiveRow(p);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (target) {
+                        simulateTap(target);
+                    }
+                } else if (cmd.type === 'startNewConversation') {
+                    if (cmd.projectName) {
+                        const projEl = document.querySelector('[data-ag-project-name="' + cmd.projectName.replace(/"/g, '\\"') + '"]');
+                        if (projEl) {
+                            const plusBtn = projEl.querySelector('button, [role="button"]') || projEl;
+                            simulateTap(plusBtn);
+                            return;
+                        }
+                    }
+                    const inputEl = collectElementsDeep(document, 'textarea, [contenteditable="true"]').find(isVisible);
+                    if (inputEl) {
+                        try { inputEl.focus(); } catch(e) {}
+                        simulateTap(inputEl);
+                    } else {
+                        const newBtn = collectElementsDeep(document, '[aria-label*="new" i], [title*="new" i]').find(isVisible);
+                        if (newBtn) simulateTap(newBtn);
+                    }
+                } else if (cmd.type === 'goBackToList') {
+                    const backBtn = findBackButtonInTopBar();
+                    if (backBtn) {
+                        simulateTap(backBtn);
+                        setTimeout(function() { publishRemoteFeed(true); }, 350);
+                    }
+                } else if (cmd.type === 'openWebSettings') {
+                    const setBtn = collectElementsDeep(document, '[data-testid*="settings" i], [aria-label*="settings" i], [title*="settings" i]').find(isVisible);
+                    if (setBtn) simulateTap(setBtn);
+                } else if (cmd.type === 'openHostPicker') {
+                    const hostInfo = readHostInfo();
+                    if (hostInfo.hostBtn) simulateTap(hostInfo.hostBtn);
+                }
+            };
+
+            let feedDebounce = null;
+            const feedObserver = new MutationObserver(function() {
+                if (feedDebounce) return;
+                feedDebounce = setTimeout(function() {
+                    feedDebounce = null;
+                    publishRemoteFeed(false);
+                }, 260);
+            });
+            if (document.body) {
+                feedObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
+            }
+            setTimeout(function() { publishRemoteFeed(true); }, 800);
+            setTimeout(function() { publishRemoteFeed(false); }, 2200);
+        })();
+        """
+        let remoteFeedUserScript = WKUserScript(source: remoteFeedScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        config.userContentController.addUserScript(remoteFeedUserScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
         webView.allowsBackForwardNavigationGestures = true
@@ -834,10 +1389,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         activeWorkspaceId = id
         WorkspaceStore.shared.setActiveWorkspaceId(id)
 
+        remoteFeed = nil
+        isViewingConversation = false
         updateActiveVisibility()
         syncNavigationState()
         suppressNotifications(for: 3.5)
         dispatchWakeupEventsToActiveWebView()
+        webViews[id]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:false});", completionHandler: nil)
         UsageQuotaService.shared.activeContextDidChange(workspace: activeWorkspace, liveUrl: activeLiveWebUrl, forceRefreshIfVisibleTab: selectedTab)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
@@ -853,11 +1411,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             canGoBack = false
             canGoForward = false
             backHistoryItems = []
+            isOnGoogleAuthPage = false
             return
         }
         canGoBack = activeWv.canGoBack
         canGoForward = activeWv.canGoForward
         backHistoryItems = Array(activeWv.backForwardList.backList.suffix(8).reversed())
+        isOnGoogleAuthPage = (activeWv.url?.host?.lowercased().contains("accounts.google.") == true)
     }
 
     // MARK: - Primary Workspace Navigation & Zoom Actions
@@ -890,6 +1450,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     func goHome() {
+        if remoteUiEnabled {
+            returnToRemoteHome()
+            return
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         guard let ws = activeWorkspace,
               let wv = webViews[activeWorkspaceId] else { return }
@@ -921,6 +1485,61 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 }
             }
         }
+    }
+
+    func openRemoteConversation(_ item: RemoteConversationItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isViewingConversation = true
+        guard let activeWv = webViews[activeWorkspaceId] else { return }
+        let safeDomId = item.domId.replacingOccurrences(of: "'", with: "\\'")
+        let safeTitle = item.title
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: " ")
+        let js = "window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openConversation', domId:'\(safeDomId)', title:'\(safeTitle)'});"
+        activeWv.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func startNewRemoteConversation(inProject projectName: String? = nil) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isViewingConversation = true
+        guard let activeWv = webViews[activeWorkspaceId] else { return }
+        let proj = (projectName ?? "")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        let js = "window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'startNewConversation', projectName:'\(proj)'});"
+        activeWv.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func returnToRemoteHome() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isViewingConversation = false
+        selectedTab = .workspace
+        if let activeWv = webViews[activeWorkspaceId] {
+            activeWv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'goBackToList'});", completionHandler: nil)
+        }
+        refreshRemoteFeed(clickWebRefresh: false)
+    }
+
+    func refreshRemoteFeed(clickWebRefresh: Bool = true) {
+        isRefreshingRemoteFeed = true
+        remoteRefreshTimeoutTask?.cancel()
+        remoteRefreshTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            self.isRefreshingRemoteFeed = false
+        }
+        if let activeWv = webViews[activeWorkspaceId] {
+            let clickStr = clickWebRefresh ? "true" : "false"
+            activeWv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:\(clickStr)});", completionHandler: nil)
+            UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: activeWv.url, delaySeconds: 0.4)
+        }
+    }
+
+    func openAntigravityWebSettings() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isViewingConversation = true
+        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openWebSettings'});", completionHandler: nil)
     }
 
     func reloadActiveTab() {
@@ -1071,6 +1690,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             pendingAccountSwitchTimestamps[ws.id] = Date()
             isProgrammaticAccountNavigation.remove(ws.id)
             hasAttemptedAccountMismatchRecovery.remove(ws.id)
+            isOnGoogleAuthPage = true
+            isViewingConversation = true
             selectedTab = .workspace
             active.load(URLRequest(url: loginUrl))
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1601,6 +2222,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                 selectedTab = .settings
             case "goHome":
                 goHome()
+            case "remoteFeedUpdated":
+                if message.webView === webViews[activeWorkspaceId] {
+                    ingestRemoteFeedPayload(body)
+                }
             case "navigationStateChanged":
                 syncNavigationState()
             case "accountSwitchIntent":
@@ -1629,6 +2254,75 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             default:
                 break
             }
+        }
+    }
+
+    private func ingestRemoteFeedPayload(_ body: [String: Any]) {
+        let hostName = (body["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isHostOnline = body["isHostOnline"] as? Bool ?? true
+        let isInChatView = body["isInChatView"] as? Bool ?? false
+        let activeChatTitle = (body["activeChatTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSections = body["sections"] as? [[String: Any]] ?? []
+
+        var parsedSections: [RemoteConversationSection] = []
+        for s in rawSections {
+            guard let id = s["id"] as? String,
+                  let rawTitle = s["title"] as? String,
+                  let kind = s["kind"] as? String,
+                  let rawItems = s["items"] as? [[String: Any]] else { continue }
+            let hasNewBtn = s["hasNewButton"] as? Bool ?? false
+            let localizedSectionTitle: String = {
+                let lower = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lower == "pinned" || lower == "pinned conversations" { return "Đã ghim" }
+                if lower == "conversations" { return "Hội thoại" }
+                return rawTitle
+            }()
+
+            var items: [RemoteConversationItem] = []
+            for it in rawItems {
+                guard let itemId = it["id"] as? String,
+                      let domId = it["domId"] as? String,
+                      let title = it["title"] as? String else { continue }
+                let rawTime = (it["timeText"] as? String) ?? ""
+                let subtitle = (it["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isBusy = it["isBusy"] as? Bool ?? false
+                items.append(RemoteConversationItem(
+                    id: itemId,
+                    domId: domId,
+                    title: title,
+                    timeText: RemoteTimeLocalizer.localize(rawTime),
+                    subtitle: (subtitle?.isEmpty == false) ? subtitle : nil,
+                    isBusy: isBusy,
+                    sectionTitle: localizedSectionTitle
+                ))
+            }
+
+            if !items.isEmpty {
+                parsedSections.append(RemoteConversationSection(
+                    id: id,
+                    title: localizedSectionTitle,
+                    kind: kind,
+                    hasNewButton: hasNewBtn,
+                    items: items
+                ))
+            }
+        }
+
+        let resolvedHost = hostName.isEmpty ? (remoteFeed?.hostName ?? activeWorkspace?.name ?? "Antigravity") : hostName
+        let hosts = workspaces.map { $0.name }
+        remoteFeed = RemoteFeedSnapshot(
+            hostName: resolvedHost,
+            isHostOnline: isHostOnline,
+            availableHosts: hosts,
+            isInChatView: isInChatView,
+            activeChatTitle: (activeChatTitle?.isEmpty == false) ? activeChatTitle : nil,
+            sections: parsedSections,
+            updatedAt: Date()
+        )
+        remoteRefreshTimeoutTask?.cancel()
+        isRefreshingRemoteFeed = false
+        if isInChatView && remoteUiEnabled {
+            isViewingConversation = true
         }
     }
 
@@ -1852,7 +2546,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         if webView === webViews[activeWorkspaceId],
            let host = webView.url?.host?.lowercased(),
            host.contains("antigravity.google.") {
+            isOnGoogleAuthPage = false
+            webView.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'refresh', clickWebRefresh:false});", completionHandler: nil)
             UsageQuotaService.shared.syncAlongsideWorkspaceIfNeeded(workspace: activeWorkspace, liveUrl: webView.url, delaySeconds: 1.8)
+        } else if webView === webViews[activeWorkspaceId],
+                  let host = webView.url?.host?.lowercased(),
+                  host.contains("accounts.google.") {
+            isOnGoogleAuthPage = true
         }
     }
 
