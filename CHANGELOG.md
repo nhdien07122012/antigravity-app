@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.10] - Build 47 - 2026-12-26
-- **Commit:** *(cập nhật sau khi build)*
-- **GitHub Actions Run:** *(cập nhật sau khi build)*
+- **Commit:** `f725bc1` (commit kích hoạt lại CI: `d543bd9`)
+- **GitHub Actions Run:** `51919708238` / `51921440107` — chờ tài nguyên runner `macos-15` arm64 (GitHub báo quá tải hàng đợi và tự hủy trước khi cấp máy ảo, chưa phát sinh lỗi code/build; có thể bấm **Re-run jobs** trực tiếp trên Actions để xuất file IPA).
 - **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để 3 lỗi giao diện Remote Native trên Build 46: chặn nhận nhầm logo `A` làm nút quay lại trên màn hình Home, lấy đủ toàn bộ dự án/hội thoại bên dưới màn hình (loại bỏ dòng chú thích mờ `"1 pinned conversation"`), và hợp nhất thanh tiêu đề cuộc trò chuyện thành 1 tầng Liquid Glass duy nhất (ẩn header web trùng lặp + tự ẩn thanh 5 Tab đáy khi đang chat để khung nhập tin nhắn rộng rãi chuẩn iOS).
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
