@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.9] - Build 46 - 2026-12-26
-- **Commit:** `(pending CI commit)`
-- **GitHub Actions Run:** `(pending)`
+- **Commit:** `e0cf3b4`
+- **GitHub Actions Run:** `51918496990` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)
 - **Mục tiêu thay đổi tóm tắt:** Thiết kế lại tab `Không Gian` theo giao diện **Remote Native SwiftUI Liquid Glass** (Phương án 3: 1 tầng thanh tiêu đề Liquid Glass duy nhất, danh sách thư mục dự án & hội thoại sắc nét chuẩn iOS 26 có Việt hóa thời gian `4g`, `2ngày`, nút nổi `+ Mới trên <Host>` và `Tìm kiếm`, vẫn giữ nguyên thanh 5 Tab đáy thu nhỏ khi cuộn) kèm tùy chọn chuyển đổi qua lại với giao diện Web gốc.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/WorkspaceModelsAndStore.swift`: Bổ sung `RemoteConversationItem`, `RemoteConversationSection`, `RemoteFeedSnapshot`, `RemoteFeedFilter` và `RemoteTimeLocalizer` (Việt hóa `m/h/d/w/mo/y` -> `ph/g/ngày/tuần/tháng/năm`).
@@ -18,7 +18,7 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
   - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.9 (Build 46)`.
 - **Lệnh hoàn tác mẫu:**
   ```bash
-  git revert <commit-sha> --no-edit
+  git revert e0cf3b4 --no-edit
   ```
 
 ---
