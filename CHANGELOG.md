@@ -4,6 +4,24 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.10] - Build 47 - 2026-12-26
+- **Commit:** *(cập nhật sau khi build)*
+- **GitHub Actions Run:** *(cập nhật sau khi build)*
+- **Mục tiêu thay đổi tóm tắt:** Khắc phục triệt để 3 lỗi giao diện Remote Native trên Build 46: chặn nhận nhầm logo `A` làm nút quay lại trên màn hình Home, lấy đủ toàn bộ dự án/hội thoại bên dưới màn hình (loại bỏ dòng chú thích mờ `"1 pinned conversation"`), và hợp nhất thanh tiêu đề cuộc trò chuyện thành 1 tầng Liquid Glass duy nhất (ẩn header web trùng lặp + tự ẩn thanh 5 Tab đáy khi đang chat để khung nhập tin nhắn rộng rãi chuẩn iOS).
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/WorkspaceWebCoordinator.swift`:
+    - Bổ sung `@Published var activeConversationTitle` (đặt ngay khi mở/tạo hội thoại, đồng bộ tiêu đề live chỉ khi đang ở trong hội thoại, xóa khi về Home/đổi dự án) và phát lệnh `setRemoteMode` đồng bộ xuống mọi `WKWebView` khi bật/tắt `remoteUiEnabled`.
+    - Bỏ cơ chế tự động ép `isViewingConversation = true` trong `ingestRemoteFeedPayload` để màn hình Home không bao giờ bị tự lật về giao diện Web cũ.
+    - Nâng cấp `remoteFeedScriptSource`: thêm `isOnHomeScreen(hostInfo)`, `hasTopBarSettingsButton()`, `hasHomeSectionHeading()`, `hasExplicitBackButton()` và siết `findBackButtonInTopBar(hostInfo)` để không nhận nhầm logo `A`.
+    - Bỏ điều kiện cắt `r.bottom > vh - 95` trong `extractRemoteSections()`, thay bằng nhận diện chính xác `composerContainer` ở đáy và lọc bỏ các dòng chú thích `NOTE_TEXT_RE` (`"1 pinned conversation"`, `"No conversations"`); cải tiến `simulateTap` dùng `scrollIntoView({ block: 'center' })` cho các dòng bên dưới màn hình.
+    - Thêm `applyRemoteChatChrome(shouldHideHeader, backBtn)` và `clearRemoteChatChrome()` gắn `<style id="__ag_remote_chat_css__">` ẩn thanh header web trùng lặp trong hội thoại mà vẫn giữ kết nối các nút `data-ag-chat-back`, `data-ag-chat-more`, `data-ag-chat-panel` cho thanh công cụ Native (`toggleChatPanel`, `openChatWebMenu`, `goBackToList`).
+  - `ios/App/App/Sources/Views/WorkspaceTabView.swift`:
+    - Ẩn thanh 5 Tab đáy khi đang mở hội thoại ở chế độ Remote Native (giữ nguyên đủ 5 Tab ở màn hình Home Remote).
+    - Tinh gọn `remoteConversationToolbar` thành 1 tầng Liquid Glass (`<`, tiêu đề hội thoại, nút `sidebar.right` mở Panel, menu `...` có mục `Hội Thoại`: `Menu Hội Thoại Web`, `Tải Lại Hội Thoại`, `Chế Độ Toàn Màn Hình`).
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.10 (Build 47)`.
+
+---
+
 ## [v1.2.9] - Build 46 - 2026-12-26
 - **Commit:** `e0cf3b4`
 - **GitHub Actions Run:** `51918496990` (CI macOS 15 + Xcode 26.3, SDK `26.2`, status: `completed / success`)

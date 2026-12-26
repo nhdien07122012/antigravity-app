@@ -93,6 +93,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published var remoteUiEnabled: Bool
 
     @Published var isViewingConversation: Bool = false
+    @Published var activeConversationTitle: String = ""
     @Published var isOnGoogleAuthPage: Bool = false
     @Published var remoteFeed: RemoteFeedSnapshot? = nil
     @Published var isRefreshingRemoteFeed: Bool = false
@@ -207,8 +208,13 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     func setRemoteUiEnabled(_ enabled: Bool) {
         remoteUiEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: keyRemoteUiEnabled)
+        let enabledStr = enabled ? "true" : "false"
+        for (_, wv) in webViews {
+            wv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'setRemoteMode', enabled:\(enabledStr)});", completionHandler: nil)
+        }
         if !enabled {
             isViewingConversation = false
+            activeConversationTitle = ""
         } else {
             refreshRemoteFeed(clickWebRefresh: false)
         }
@@ -833,6 +839,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         )
         config.userContentController.addUserScript(passiveUsageScript)
 
+        let initialRemoteFlag = remoteUiEnabled ? "true" : "false"
         let remoteFeedScriptSource = """
         (function() {
             const host = (window.location.hostname || '').toLowerCase();
@@ -871,6 +878,11 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             if (isWrapperTop) {
                 return;
             }
+
+            let remoteModeActive = \(initialRemoteFlag);
+            let lastKnownChatTitle = '';
+            let lastKnownHostName = '';
+            let lastKnownHostOnline = true;
 
             function postRemoteMsg(payload) {
                 try {
@@ -975,9 +987,20 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
             function simulateTap(el) {
                 if (!el) return;
-                try { if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }); } catch(e) {}
                 try {
-                    const r = el.getBoundingClientRect();
+                    const preRect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    if (preRect && preRect.width > 0 && preRect.height > 0 && typeof el.scrollIntoView === 'function') {
+                        el.scrollIntoView({ block: 'center' });
+                    }
+                } catch(e) {}
+                try {
+                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+                    if (r.width <= 0 || r.height <= 0) {
+                        if (typeof el.click === 'function') {
+                            el.click();
+                            return;
+                        }
+                    }
                     const cx = r.left + r.width / 2;
                     const cy = r.top + r.height / 2;
                     const common = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy };
@@ -1017,6 +1040,12 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             }
 
             function readHostInfo() {
+                if (document.documentElement && document.documentElement.getAttribute('data-ag-remote-chat') === '1') {
+                    const existingBack = document.querySelector('[data-ag-chat-back="1"]');
+                    if (existingBack && existingBack.isConnected) {
+                        return { hostName: lastKnownHostName, isHostOnline: lastKnownHostOnline, hostBtn: null };
+                    }
+                }
                 let hostName = '';
                 let isHostOnline = true;
                 let hostBtn = null;
@@ -1028,6 +1057,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     if (r.top < 0 || r.top > 75 || r.left < 24 || r.left > 230 || r.width < 48 || r.width > 220) continue;
                     const rawTitle = (b.getAttribute('title') || b.getAttribute('aria-label') || '').trim();
                     const rawInner = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (/\\b(back|arrow|return|quay lại|rename|edit|conversation)\\b/i.test(rawTitle)) continue;
                     const candidate = (rawTitle && rawTitle.length >= 2 && !/^(select|choose|host|device|menu)/i.test(rawTitle)) ? rawTitle : rawInner;
                     if (candidate && candidate.length >= 2 && candidate.length <= 40) {
                         hostName = candidate.replace(/[\\u2022\\u25CF\\s]+$/g, '').trim();
@@ -1039,10 +1069,72 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         break;
                     }
                 }
+                if (hostName) {
+                    lastKnownHostName = hostName;
+                    lastKnownHostOnline = isHostOnline;
+                }
                 return { hostName: hostName, isHostOnline: isHostOnline, hostBtn: hostBtn };
             }
 
-            function findBackButtonInTopBar() {
+            function hasTopBarSettingsButton() {
+                const btns = collectElementsDeep(document, '[data-testid*="settings" i], [aria-label*="settings" i], [title*="settings" i], [class*="mobile-open-settings"]');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const r = b.getBoundingClientRect();
+                    if (r.top >= 0 && r.top <= 75) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            function hasHomeSectionHeading() {
+                const tNodes = collectTextNodesDeep(document.body || document.documentElement);
+                for (let i = 0; i < tNodes.length; i++) {
+                    const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                    if (/^(?:pinned|pinned\\s+conversations|projects|plugins|conversations)(\\s*[\\u2304v\\u203A>])?$/i.test(txt)) {
+                        const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                        if (p && isVisible(p)) {
+                            const r = p.getBoundingClientRect();
+                            if (r.top >= 44) return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            function hasExplicitBackButton() {
+                const btns = collectElementsDeep(document, 'button, [role="button"]');
+                for (let i = 0; i < btns.length; i++) {
+                    const b = btns[i];
+                    if (!isVisible(b)) continue;
+                    const r = b.getBoundingClientRect();
+                    if (r.top >= 0 && r.top <= 75 && r.left >= 0 && r.left <= 60 && r.width <= 56 && r.height <= 56) {
+                        const meta = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '')).toLowerCase();
+                        if (/\\b(back|arrow|return|quay lại)\\b/i.test(meta) && !/logo|antigravity|brand|home/i.test(meta)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            function isOnHomeScreen(hostInfo) {
+                if (hasTopBarSettingsButton()) return true;
+                if (hasHomeSectionHeading()) return true;
+                if (hostInfo && hostInfo.hostBtn && hostInfo.hostName && hostInfo.hostName.length > 0 && !hasExplicitBackButton()) {
+                    return true;
+                }
+                return false;
+            }
+
+            function findBackButtonInTopBar(hostInfo) {
+                if (isOnHomeScreen(hostInfo)) return null;
+                const cached = document.querySelector('[data-ag-chat-back="1"]');
+                if (cached && cached.isConnected) {
+                    return cached;
+                }
                 const btns = collectElementsDeep(document, 'button, [role="button"], a');
                 for (let i = 0; i < btns.length; i++) {
                     const b = btns[i];
@@ -1050,34 +1142,151 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     const r = b.getBoundingClientRect();
                     if (r.top >= 0 && r.top <= 75 && r.left >= 0 && r.left <= 65 && r.width <= 60 && r.height <= 60) {
                         const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').toLowerCase();
-                        if (/back|arrow|return|quay lại/i.test(aria) || (b.querySelector && b.querySelector('svg') && r.left >= 4)) {
-                            if (!/logo|antigravity/i.test(aria)) {
-                                return b;
-                            }
+                        const meta = (aria + ' ' + (b.id || '') + ' ' + (typeof b.className === 'string' ? b.className : '') + ' ' + (b.getAttribute('data-testid') || '')).toLowerCase();
+                        const img = b.querySelector ? b.querySelector('img[alt]') : null;
+                        const imgAlt = img ? (img.getAttribute('alt') || '').toLowerCase() : '';
+                        if (/logo|antigravity|brand|home/i.test(meta) || /logo|antigravity|brand|home/i.test(imgAlt)) {
+                            continue;
+                        }
+                        const isButtonRole = (b.tagName === 'BUTTON' || b.getAttribute('role') === 'button');
+                        if (/back|arrow|return|quay lại/i.test(aria) || (isButtonRole && b.querySelector && b.querySelector('svg') && r.left >= 4)) {
+                            return b;
                         }
                     }
                 }
                 return null;
             }
 
-            function detectChatState(sections) {
-                const backBtn = findBackButtonInTopBar();
+            function ensureRemoteChatStyleTag() {
+                const styleId = '__ag_remote_chat_css__';
+                let styleEl = document.getElementById(styleId);
+                if (!styleEl) {
+                    styleEl = document.createElement('style');
+                    styleEl.id = styleId;
+                    styleEl.textContent = [
+                        '[data-ag-remote-hidden-header="1"] {',
+                        '  height: 0 !important;',
+                        '  min-height: 0 !important;',
+                        '  max-height: 0 !important;',
+                        '  padding-top: 0 !important;',
+                        '  padding-bottom: 0 !important;',
+                        '  margin-top: 0 !important;',
+                        '  margin-bottom: 0 !important;',
+                        '  border: 0 !important;',
+                        '  overflow: hidden !important;',
+                        '  opacity: 0 !important;',
+                        '  pointer-events: none !important;',
+                        '}',
+                        'html[data-ag-remote-chat="1"] body {',
+                        '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif !important;',
+                        '  -webkit-font-smoothing: antialiased;',
+                        '}'
+                    ].join('\\n');
+                    (document.head || document.documentElement).appendChild(styleEl);
+                }
+                return styleEl;
+            }
+
+            function findChatHeaderContainer(backBtn) {
+                const existing = document.querySelector('[data-ag-remote-hidden-header="1"]');
+                if (existing && existing.isConnected) return existing;
+                if (!backBtn) return null;
+                const vw = window.innerWidth || 390;
+                let best = null;
+                let cur = parentOrShadowHost(backBtn);
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                    if (cur.getBoundingClientRect) {
+                        const r = cur.getBoundingClientRect();
+                        if (r.top >= -4 && r.top <= 24 && r.height >= 36 && r.height <= 80 && r.width >= vw * 0.78) {
+                            best = cur;
+                        } else if (r.height > 96) {
+                            break;
+                        }
+                    }
+                    cur = parentOrShadowHost(cur);
+                }
+                return best;
+            }
+
+            function clearRemoteChatChrome() {
+                if (document.documentElement) {
+                    document.documentElement.removeAttribute('data-ag-remote-chat');
+                }
+                const attrs = ['data-ag-remote-hidden-header', 'data-ag-chat-back', 'data-ag-chat-more', 'data-ag-chat-panel'];
+                for (let i = 0; i < attrs.length; i++) {
+                    const els = document.querySelectorAll('[' + attrs[i] + ']');
+                    for (let j = 0; j < els.length; j++) {
+                        els[j].removeAttribute(attrs[i]);
+                    }
+                }
+            }
+
+            function applyRemoteChatChrome(shouldHideHeader, backBtn) {
+                ensureRemoteChatStyleTag();
+                if (!shouldHideHeader || !remoteModeActive) {
+                    clearRemoteChatChrome();
+                    return;
+                }
+                if (document.documentElement) {
+                    document.documentElement.setAttribute('data-ag-remote-chat', '1');
+                }
+                const headerContainer = findChatHeaderContainer(backBtn);
+                if (!headerContainer) return;
+
+                if (backBtn) {
+                    backBtn.setAttribute('data-ag-chat-back', '1');
+                }
+
+                if (!headerContainer.getAttribute('data-ag-remote-hidden-header')) {
+                    const vw = window.innerWidth || 390;
+                    const controls = collectElementsDeep(headerContainer, 'button, [role="button"]');
+                    let moreTagged = false;
+                    let panelTagged = false;
+                    for (let i = 0; i < controls.length; i++) {
+                        const c = controls[i];
+                        if (c === backBtn) continue;
+                        if (!isVisible(c)) continue;
+                        const r = c.getBoundingClientRect();
+                        const meta = ((c.getAttribute('aria-label') || '') + ' ' + (c.getAttribute('title') || '') + ' ' + (c.getAttribute('data-testid') || '')).toLowerCase();
+                        if (/feedback|bug|report|account|profile|avatar|google/i.test(meta)) continue;
+                        if (!moreTagged && (/\\b(more|menu|options|actions)\\b/i.test(meta) || (r.left > vw * 0.5 && r.left < vw * 0.74))) {
+                            c.setAttribute('data-ag-chat-more', '1');
+                            moreTagged = true;
+                        } else if (!panelTagged && (/\\b(panel|sidebar|artifact|drawer|review|toggle)\\b/i.test(meta) || (r.left >= vw * 0.66 && r.left < vw * 0.84))) {
+                            c.setAttribute('data-ag-chat-panel', '1');
+                            panelTagged = true;
+                        }
+                    }
+                    headerContainer.setAttribute('data-ag-remote-hidden-header', '1');
+                }
+            }
+
+            function detectChatState(sections, hostInfo) {
+                if (isOnHomeScreen(hostInfo)) {
+                    lastKnownChatTitle = '';
+                    return { isInChatView: false, activeChatTitle: '', backBtn: null };
+                }
+                const backBtn = findBackButtonInTopBar(hostInfo);
                 const hasListSections = sections.length > 0;
                 if (backBtn && !hasListSections) {
-                    let activeTitle = '';
-                    const tNodes = collectTextNodesDeep(document.body);
-                    for (let i = 0; i < tNodes.length; i++) {
-                        const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
-                        if (!p || !isVisible(p)) continue;
-                        const r = p.getBoundingClientRect();
-                        if (r.top >= 0 && r.top <= 75 && r.left > 44 && r.left < 280) {
-                            const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
-                            if (txt.length >= 2 && txt.length <= 60) {
-                                activeTitle = txt;
-                                break;
+                    const isHiddenHeader = !!document.querySelector('[data-ag-remote-hidden-header="1"]');
+                    let activeTitle = isHiddenHeader ? lastKnownChatTitle : '';
+                    if (!activeTitle) {
+                        const tNodes = collectTextNodesDeep(document.body);
+                        for (let i = 0; i < tNodes.length; i++) {
+                            const p = tNodes[i].parentElement || parentOrShadowHost(tNodes[i]);
+                            if (!p || !isVisible(p)) continue;
+                            const r = p.getBoundingClientRect();
+                            if (r.top >= 0 && r.top <= 75 && r.left > 44 && r.left < 280) {
+                                const txt = (tNodes[i].nodeValue || '').replace(/\\s+/g, ' ').trim();
+                                if (txt.length >= 2 && txt.length <= 60) {
+                                    activeTitle = txt;
+                                    break;
+                                }
                             }
                         }
                     }
+                    if (activeTitle) lastKnownChatTitle = activeTitle;
                     return { isInChatView: true, activeChatTitle: activeTitle, backBtn: backBtn };
                 }
                 return { isInChatView: false, activeChatTitle: '', backBtn: null };
@@ -1085,6 +1294,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
             const TIME_TOKEN_RE = /^(?:just\\s*now|now|vừa\\s*xong|\\d+\\s*(?:s|sec|secs|m|min|mins|h|hr|hrs|d|day|days|w|wk|wks|mo|y|yr|ph|g|ngày|tuần|tháng|năm))$/i;
             const SKIP_TEXT_RE = /^(?:plugins|customizations|ask anything.*|orchestrator|gemini.*|claude.*|gpt.*|skip to main content|feedback|settings|cài đặt|search|tìm kiếm|unread)$/i;
+            const NOTE_TEXT_RE = /^(?:\\d+\\s+pinned\\s+conversations?|no\\s+conversations?|no\\s+pinned\\s+conversations?)$/i;
 
             function extractRemoteSections() {
                 const vh = window.innerHeight || 844;
@@ -1098,6 +1308,26 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     return false;
                 }
 
+                // Locate bottom composer container so we exclude its text without clipping scrolled rows
+                let composerContainer = null;
+                const composerInputs = collectElementsDeep(document, 'textarea, [contenteditable="true"]').filter(isVisible);
+                for (let i = 0; i < composerInputs.length; i++) {
+                    const inp = composerInputs[i];
+                    let cur = inp;
+                    let candidate = inp;
+                    while (cur && cur !== document.body && cur !== document.documentElement) {
+                        const cr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                        if (cr && cr.height <= 220 && cr.top > vh * 0.55) {
+                            candidate = cur;
+                        } else if (cr && cr.height > 220) {
+                            break;
+                        }
+                        cur = parentOrShadowHost(cur);
+                    }
+                    composerContainer = candidate;
+                    break;
+                }
+
                 // Collect visual lines of list area
                 const tNodes = collectTextNodesDeep(document.body || document.documentElement);
                 const pieces = [];
@@ -1108,13 +1338,14 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     const parent = node.parentElement || parentOrShadowHost(node);
                     if (!parent || !isVisible(parent)) continue;
                     if (insideOpenDialog(parent)) continue;
-                    if (closestDeep(parent, 'textarea, [contenteditable="true"], input')) continue;
+                    if (composerContainer && composerContainer.contains(parent)) continue;
+                    if (closestDeep(parent, 'textarea, [contenteditable="true"], input, form, footer')) continue;
                     try {
                         const range = document.createRange();
                         range.selectNodeContents(node);
                         const r = range.getBoundingClientRect();
                         if (r.width <= 0 || r.height <= 0) continue;
-                        if (r.top < 54 || r.bottom > vh - 95) continue;
+                        if (r.top < 54) continue;
                         pieces.push({ text: txt, top: r.top, left: r.left, right: r.right, el: parent });
                     } catch(e) {}
                 }
@@ -1160,7 +1391,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     r.items.sort(function(a, b) { return a.left - b.left; });
                     const rowTexts = r.items.map(function(it) { return it.text; });
                     const joined = rowTexts.join(' ').trim();
-                    if (!joined || SKIP_TEXT_RE.test(joined)) continue;
+                    if (!joined || SKIP_TEXT_RE.test(joined) || NOTE_TEXT_RE.test(joined)) continue;
 
                     const lowerJoined = joined.toLowerCase();
                     if (/^(pinned|pinned\\s+conversations)(\\s*[\\u2304v\\u203A>])?$/i.test(lowerJoined)) {
@@ -1192,7 +1423,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                     }
 
                     const mainTitle = titleParts.join(' ').trim();
-                    if (!mainTitle || SKIP_TEXT_RE.test(mainTitle)) continue;
+                    if (!mainTitle || SKIP_TEXT_RE.test(mainTitle) || NOTE_TEXT_RE.test(mainTitle)) continue;
 
                     const primaryEl = r.items[0].el;
                     const rowContainer = findInteractiveRow(primaryEl);
@@ -1256,7 +1487,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
             function publishRemoteFeed(force) {
                 const hostInfo = readHostInfo();
                 const sections = extractRemoteSections();
-                const chatState = detectChatState(sections);
+                const chatState = detectChatState(sections, hostInfo);
+                applyRemoteChatChrome(chatState.isInChatView, chatState.backBtn);
                 const payload = {
                     action: 'remoteFeedUpdated',
                     hostName: hostInfo.hostName,
@@ -1273,7 +1505,10 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
             window.__agHandleRemoteCommand = function(cmd) {
                 if (!cmd || !cmd.type) return;
-                if (cmd.type === 'refresh') {
+                if (cmd.type === 'setRemoteMode') {
+                    remoteModeActive = !!cmd.enabled;
+                    publishRemoteFeed(true);
+                } else if (cmd.type === 'refresh') {
                     if (cmd.clickWebRefresh) {
                         const btns = collectElementsDeep(document, 'button, [role="button"]');
                         for (let i = 0; i < btns.length; i++) {
@@ -1326,11 +1561,19 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
                         if (newBtn) simulateTap(newBtn);
                     }
                 } else if (cmd.type === 'goBackToList') {
-                    const backBtn = findBackButtonInTopBar();
+                    const backBtn = document.querySelector('[data-ag-chat-back="1"]') || findBackButtonInTopBar(readHostInfo());
+                    clearRemoteChatChrome();
+                    lastKnownChatTitle = '';
                     if (backBtn) {
                         simulateTap(backBtn);
-                        setTimeout(function() { publishRemoteFeed(true); }, 350);
                     }
+                    setTimeout(function() { publishRemoteFeed(true); }, 320);
+                } else if (cmd.type === 'toggleChatPanel') {
+                    const panelBtn = document.querySelector('[data-ag-chat-panel="1"]');
+                    if (panelBtn) simulateTap(panelBtn);
+                } else if (cmd.type === 'openChatWebMenu') {
+                    const moreBtn = document.querySelector('[data-ag-chat-more="1"]');
+                    if (moreBtn) simulateTap(moreBtn);
                 } else if (cmd.type === 'openWebSettings') {
                     const setBtn = collectElementsDeep(document, '[data-testid*="settings" i], [aria-label*="settings" i], [title*="settings" i]').find(isVisible);
                     if (setBtn) simulateTap(setBtn);
@@ -1391,6 +1634,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
         remoteFeed = nil
         isViewingConversation = false
+        activeConversationTitle = ""
         updateActiveVisibility()
         syncNavigationState()
         suppressNotifications(for: 3.5)
@@ -1489,6 +1733,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func openRemoteConversation(_ item: RemoteConversationItem) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        activeConversationTitle = item.title
         isViewingConversation = true
         guard let activeWv = webViews[activeWorkspaceId] else { return }
         let safeDomId = item.domId.replacingOccurrences(of: "'", with: "\\'")
@@ -1502,6 +1747,11 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func startNewRemoteConversation(inProject projectName: String? = nil) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let projectName = projectName, !projectName.isEmpty {
+            activeConversationTitle = "Mới • \(projectName)"
+        } else {
+            activeConversationTitle = "Hội thoại mới"
+        }
         isViewingConversation = true
         guard let activeWv = webViews[activeWorkspaceId] else { return }
         let proj = (projectName ?? "")
@@ -1514,6 +1764,7 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
     func returnToRemoteHome() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         isViewingConversation = false
+        activeConversationTitle = ""
         selectedTab = .workspace
         if let activeWv = webViews[activeWorkspaceId] {
             activeWv.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'goBackToList'});", completionHandler: nil)
@@ -1538,8 +1789,19 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func openAntigravityWebSettings() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        activeConversationTitle = "Cài Đặt Web Antigravity"
         isViewingConversation = true
         webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openWebSettings'});", completionHandler: nil)
+    }
+
+    func toggleChatPanel() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'toggleChatPanel'});", completionHandler: nil)
+    }
+
+    func openChatWebMenu() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        webViews[activeWorkspaceId]?.evaluateJavaScript("window.__agBroadcastRemoteCommand && window.__agBroadcastRemoteCommand({type:'openChatWebMenu'});", completionHandler: nil)
     }
 
     func reloadActiveTab() {
@@ -2321,8 +2583,8 @@ final class WorkspaceEngine: NSObject, ObservableObject, WKNavigationDelegate, W
         )
         remoteRefreshTimeoutTask?.cancel()
         isRefreshingRemoteFeed = false
-        if isInChatView && remoteUiEnabled {
-            isViewingConversation = true
+        if isViewingConversation, let liveTitle = activeChatTitle, !liveTitle.isEmpty {
+            activeConversationTitle = liveTitle
         }
     }
 

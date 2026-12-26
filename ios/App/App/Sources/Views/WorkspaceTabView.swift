@@ -80,7 +80,12 @@ struct WorkspaceTabView: View {
             .navigationTitle(engine.shouldShowRemoteHome ? "" : (engine.activeWorkspace?.name ?? "Không Gian"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(engine.isFullscreen ? .hidden : .visible, for: .navigationBar)
-            .toolbar(engine.isFullscreen ? .hidden : .visible, for: .tabBar)
+            .toolbar(
+                (engine.isFullscreen || (engine.remoteUiEnabled && engine.isViewingConversation && !engine.isOnGoogleAuthPage))
+                    ? .hidden
+                    : .visible,
+                for: .tabBar
+            )
             .toolbar {
                 if engine.shouldShowRemoteHome {
                     remoteHomeToolbar
@@ -218,42 +223,36 @@ struct WorkspaceTabView: View {
         }
     }
 
-    // MARK: - Conversation Toolbar (Inside Chat While Remote UI Is Enabled)
+    // MARK: - Conversation Toolbar (Single-Tier Liquid Glass Bar Inside Chat)
     @ToolbarContentBuilder
     private var remoteConversationToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
+        ToolbarItem(placement: .topBarLeading) {
             Button {
                 engine.returnToRemoteHome()
             } label: {
                 Image(systemName: "chevron.backward")
             }
             .accessibilityLabel("Quay lại danh sách")
-
-            Button {
-                engine.reloadActiveTab()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .accessibilityLabel("Tải lại")
         }
 
         ToolbarItem(placement: .principal) {
-            Text(engine.remoteFeed?.activeChatTitle ?? engine.activeWorkspace?.name ?? "Hội Thoại")
+            let title = engine.activeConversationTitle.isEmpty
+                ? (engine.remoteFeed?.activeChatTitle ?? engine.activeWorkspace?.name ?? "Hội Thoại")
+                : engine.activeConversationTitle
+            Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
         }
 
-        ToolbarItem(placement: .topBarTrailing) {
-            workspaceOptionsMenu
-        }
-
-        ToolbarItem(placement: .confirmationAction) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
             Button {
-                engine.toggleFullscreen()
+                engine.toggleChatPanel()
             } label: {
-                Label("Mở rộng", systemImage: "arrow.up.left.and.arrow.down.right")
+                Image(systemName: "sidebar.right")
             }
-            .accessibilityLabel("Chế độ toàn màn hình")
+            .accessibilityLabel("Mở bảng công cụ")
+
+            workspaceOptionsMenu
         }
     }
 
@@ -316,6 +315,28 @@ struct WorkspaceTabView: View {
 
     private var workspaceOptionsMenu: some View {
         Menu {
+            if engine.remoteUiEnabled && engine.isViewingConversation {
+                Section("Hội Thoại") {
+                    Button {
+                        engine.openChatWebMenu()
+                    } label: {
+                        Label("Menu Hội Thoại Web", systemImage: "ellipsis.circle")
+                    }
+
+                    Button {
+                        engine.reloadActiveTab()
+                    } label: {
+                        Label("Tải Lại Hội Thoại", systemImage: "arrow.clockwise")
+                    }
+
+                    Button {
+                        engine.toggleFullscreen()
+                    } label: {
+                        Label("Chế Độ Toàn Màn Hình", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+            }
+
             Section("Chế Độ Giao Diện") {
                 Button {
                     engine.setRemoteUiEnabled(!engine.remoteUiEnabled)
