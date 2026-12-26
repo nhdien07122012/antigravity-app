@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.11] - Build 48 - 2026-12-26
-- **Commit:** `89650de`
-- **GitHub Actions Run:** `51924790868` (CI `macos-15` đang xếp hàng chờ runner — GitHub arm64 đang quá tải hàng đợi; có thể xem hoặc bấm **Re-run jobs** trên Actions để xuất file IPA).
+- **Commit:** `89650de` (đổi runner `macos-26`: `e0c8a23`)
+- **GitHub Actions Run:** `51944496519` (CI `macos-26` + Xcode `26.6`, iOS SDK `26.5`, status: `completed / success`, IPA `1,856,199` bytes)
 - **Mục tiêu thay đổi tóm tắt:** Khôi phục hoàn toàn giao diện Web chuẩn Liquid Glass trước 2 lần thay đổi Remote Native UI (`v1.2.9` & `v1.2.10`) và tối ưu tốc độ toàn diện (`WKWebView` tải lười theo dự án, dùng chung `WKProcessPool` & cache `WKUserScript`, gỡ bỏ toàn bộ script quét DOM/observer của Remote UI, giảm mạnh CPU/RAM của `watcherScriptSource` và `passiveUsageScript`). Giữ nguyên 100% tính năng: 5 Tab Liquid Glass, thông báo hoàn thành dự án, đa tài khoản Google, tải file kiểu Safari, đồng bộ hạn mức song song.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Views/WorkspaceTabView.swift`: Khôi phục nguyên bản giao diện Web Liquid Glass của `v1.2.8` (`b274f97`).
