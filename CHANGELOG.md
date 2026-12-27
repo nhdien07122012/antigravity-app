@@ -5,8 +5,8 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 ---
 
 ## [v1.2.12] - Build 49 - 2026-12-27
-- **Commit:** `008692e`
-- **GitHub Actions Run:** `52104269368` (runner `macos-26` đang xếp hàng chờ cấp máy ảo trên GitHub Actions; theo dõi hoặc bấm **Re-run jobs** tại Actions để xuất file IPA).
+- **Commit:** `008692e` (kích hoạt lại CI: `5d47a47`)
+- **GitHub Actions Run:** `52123400605` (CI `macos-26` + Xcode `26.6`, iOS SDK `26.5`, status: `completed / success`, IPA `1,858,015` bytes)
 - **Mục tiêu thay đổi tóm tắt:** Sửa triệt để lỗi phần trạng thái dưới email trên tab `Hạn Mức` vẫn hiển thị `"Đang đồng bộ hạn mức..."` sau khi tab `Không Gian` đã đồng bộ xong dữ liệu hạn mức.
 - **Chi tiết kỹ thuật các file đã chỉnh sửa:**
   - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
