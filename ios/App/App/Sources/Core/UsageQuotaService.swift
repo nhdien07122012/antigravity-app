@@ -717,17 +717,28 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     func activeContextDidChange(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceRefreshIfVisibleTab: AppTab) {
         let key = accountKey(for: workspace)
-        if !warmAccountKey.isEmpty && warmAccountKey != key {
+        let localizedSnap = cachedSnapshots[key].map { UsageVietnameseLocalizer.localize($0) }
+        let isFreshSnap: Bool = {
+            guard let snap = localizedSnap else { return false }
+            let age = Date().timeIntervalSince(snap.fetchedAt)
+            let noNewerChat = (lastWorkspaceActivityAt ?? .distantPast) <= snap.fetchedAt
+            return age < 90.0 && noNewerChat
+        }()
+        if !warmAccountKey.isEmpty && warmAccountKey != key && !isFreshSnap {
             teardownProbeWebView()
+        } else if isFreshSnap && isProbePageReady {
+            warmAccountKey = key
         }
-        currentSnapshot = cachedSnapshots[key].map { UsageVietnameseLocalizer.localize($0) }
+        currentSnapshot = localizedSnap
         if forceRefreshIfVisibleTab == .usage {
             onUsageTabSelected(workspace: workspace, liveUrl: liveUrl, trigger: .contextChange)
         } else {
             if currentSnapshot != nil {
                 syncState = .loaded
             }
-            syncAlongsideWorkspaceIfNeeded(workspace: workspace, liveUrl: liveUrl, delaySeconds: 1.5)
+            if !isFreshSnap {
+                syncAlongsideWorkspaceIfNeeded(workspace: workspace, liveUrl: liveUrl, delaySeconds: 1.5)
+            }
         }
     }
 
@@ -740,10 +751,16 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
             }
             guard !Task.isCancelled, let self = self else { return }
+            self.deferredWorkspaceSyncTask = nil
             if self.syncState.isLoading && key == self.lastSyncAccountKey {
                 return
             }
             let now = Date()
+            if let snap = self.cachedSnapshots[key],
+               now.timeIntervalSince(snap.fetchedAt) < 60.0,
+               (self.lastWorkspaceActivityAt ?? .distantPast) <= snap.fetchedAt {
+                return
+            }
             if let lastBg = self.lastBackgroundWarmSyncAt,
                key == self.lastSyncAccountKey,
                now.timeIntervalSince(lastBg) < 20.0,
@@ -791,10 +808,10 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
         if let snap = cached {
             syncState = .loaded
-            // If parallel Workspace sync already refreshed within the last 10s with no newer chat completion, display immediately at 0ms!
+            // If parallel Workspace sync already refreshed within the last 90s with no newer chat completion, display immediately at 0ms!
             let age = now.timeIntervalSince(snap.fetchedAt)
             let noNewerChat = (lastWorkspaceActivityAt ?? .distantPast) <= snap.fetchedAt
-            if trigger != .manual && age < 10.0 && noNewerChat && isProbePageReady && warmAccountKey == key {
+            if trigger != .manual && age < 90.0 && noNewerChat {
                 return
             }
         }
@@ -813,6 +830,8 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     func refreshUsage(workspace: RemoteWorkspace?, liveUrl: URL? = nil, forceReload: Bool = false) {
+        deferredWorkspaceSyncTask?.cancel()
+        deferredWorkspaceSyncTask = nil
         let key = accountKey(for: workspace)
         activeFetchWorkspace = workspace
         activeFetchLiveUrl = liveUrl
@@ -1018,9 +1037,14 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
         timeoutTask?.cancel()
         warmFallbackTask?.cancel()
+        deferredWorkspaceSyncTask?.cancel()
+        deferredWorkspaceSyncTask = nil
         if source == "probe" {
             // Keep warm probeWebView alive in memory with modal closed back to Home so next sync takes ~1-2s!
             isProbePageReady = true
+            warmAccountKey = resolvedKey
+            lastSyncAccountKey = resolvedKey
+            lastBackgroundWarmSyncAt = Date()
             probeWebView?.evaluateJavaScript("window.__agCloseUsageModalAfterCapture && window.__agCloseUsageModalAfterCapture();", completionHandler: nil)
         } else if source == "interactive" {
             // Refresh warm state cleanly on next cycle
@@ -1104,7 +1128,12 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === probeWebView {
+            timeoutTask?.cancel()
             teardownProbeWebView()
+            if syncState.isLoading {
+                syncState = (currentSnapshot != nil) ? .loaded : .idle
+                completePendingContinuations()
+            }
         }
     }
 
@@ -2120,6 +2149,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                 return null;
             }
 
+            let closeModalTimer = null;
             function closeUsageModalStep(remainingSteps) {
                 if (IS_INTERACTIVE || remainingSteps <= 0) return;
                 const openDialogs = getOpenDialogs();
@@ -2138,7 +2168,7 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
                         } catch(e) {}
                     }
                 }
-                setTimeout(function() { closeUsageModalStep(remainingSteps - 1); }, 180);
+                closeModalTimer = setTimeout(function() { closeUsageModalStep(remainingSteps - 1); }, 180);
             }
 
             window.__agCloseUsageModalAfterCapture = function() {
@@ -2450,6 +2480,10 @@ final class UsageQuotaService: NSObject, ObservableObject, WKNavigationDelegate,
             }
 
             window.__agRunUsageProbe = function(reset) {
+                if (closeModalTimer) {
+                    clearTimeout(closeModalTimer);
+                    closeModalTimer = null;
+                }
                 if (reset) {
                     capturedCompleted = false;
                     clickedUsageAt = 0;

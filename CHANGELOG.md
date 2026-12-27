@@ -4,6 +4,20 @@ Tất cả các thay đổi đáng chú ý của dự án Antigravity Mobile s�
 
 ---
 
+## [v1.2.12] - Build 49 - 2026-12-27
+- **Commit:** *(cập nhật sau khi build)*
+- **GitHub Actions Run:** *(cập nhật sau khi build)*
+- **Mục tiêu thay đổi tóm tắt:** Sửa triệt để lỗi phần trạng thái dưới email trên tab `Hạn Mức` vẫn hiển thị `"Đang đồng bộ hạn mức..."` sau khi tab `Không Gian` đã đồng bộ xong dữ liệu hạn mức.
+- **Chi tiết kỹ thuật các file đã chỉnh sửa:**
+  - `ios/App/App/Sources/Core/UsageQuotaService.swift`:
+    - Hủy `deferredWorkspaceSyncTask` trong cả `refreshUsage(...)` và `ingestRawPayload(...)` để tác vụ trễ từ tab `Không Gian` không kích hoạt lại `.loading` sau khi đã có snapshot mới.
+    - Cập nhật `warmAccountKey = resolvedKey`, `lastSyncAccountKey = resolvedKey`, `lastBackgroundWarmSyncAt = Date()` trong `ingestRawPayload` khi `source == "probe"`, tránh `activeContextDidChange` hủy `probeWebView` hoặc đồng bộ lại khi nhận diện email từ tài khoản đang mở.
+    - Kiểm tra độ tươi snapshot (`< 90s` trong `activeContextDidChange` & `onUsageTabSelected`, `< 60s` trong `syncAlongsideWorkspaceIfNeeded`) khi chưa có hội thoại mới hơn để tab `Hạn Mức` hiển thị ngay `"Cập nhật ..."` thay vì bật lại vòng quay `"Đang đồng bộ hạn mức..."`.
+    - Khôi phục `syncState` sạch nếu `probeWebView` bị WebKit thu hồi tiến trình (`webViewWebContentProcessDidTerminate`) và hủy `closeModalTimer` cũ khi bắt đầu `__agRunUsageProbe`.
+  - `src/version.ts`, `ios/App/App.xcodeproj/project.pbxproj`, `.github/workflows/build-ipa.yml`: Nâng cấp lên `v1.2.12 (Build 49)`.
+
+---
+
 ## [v1.2.11] - Build 48 - 2026-12-26
 - **Commit:** `89650de` (đổi runner `macos-26`: `e0c8a23`)
 - **GitHub Actions Run:** `51944496519` (CI `macos-26` + Xcode `26.6`, iOS SDK `26.5`, status: `completed / success`, IPA `1,856,199` bytes)
